@@ -40,9 +40,12 @@ std::vector<double> snapshot(const Vector &v) {
   return std::vector<double>(v.values, v.values + v.localLength);
 }
 
+static int g_comparisons = 0;
+
 // Non-finite results fail. Small floating-point rounding differences are allowed.
 bool compare(const char *name, const std::vector<double> &ref,
              const std::vector<double> &vec, int ref_status, int vec_status) {
+  ++g_comparisons;
   const double atol = 1e-12, rtol = 1e-10;
   bool pass = ref_status == 0 && vec_status == 0 && ref.size() == vec.size();
   double max_error = 0.0;
@@ -90,7 +93,7 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
-  // One coarse grid is sufficient to call restriction/prolongation and MG.
+  // Coarse grids are needed to call restriction/prolongation and MG.
   if (nx % 2 || ny % 2 || nz % 2 ||
       static_cast<long long>(nx) * ny > std::numeric_limits<int>::max() / nz / 27) {
     std::cerr << "Use positive even grid dimensions within the 32-bit index range\n";
@@ -114,7 +117,14 @@ int main(int argc, char **argv) {
   Vector b, initial, exact;
   GenerateProblem_ref(A, &b, &initial, &exact);
   SetupHalo_ref(A);
-  GenerateCoarseProblem(A);
+  // Match the 4-level MG hierarchy of full benchmark runs when dimensions allow.
+  int numberOfMgLevels = 4;
+  SparseMatrix * curLevelMatrix = &A;
+  for (int level = 1; level < numberOfMgLevels; ++level) {
+    if (curLevelMatrix->geom->nx % 2 || curLevelMatrix->geom->ny % 2 || curLevelMatrix->geom->nz % 2) break;
+    GenerateCoarseProblem(*curLevelMatrix);
+    curLevelMatrix = curLevelMatrix->Ac;
+  }
   const local_int_t n = A.localNumberOfRows;
   const local_int_t ncol = A.localNumberOfColumns;
 
@@ -144,6 +154,24 @@ int main(int argc, char **argv) {
   ZeroVector(out_ref);
   int wax_ref_status = ComputeWAXPBY_ref(n, 0.3, x, -0.8, y, out_ref);
   const std::vector<double> wax_ref = snapshot(out_ref);
+
+  // Additional WAXPBY paths that CG actually uses (see src/CG.cpp):
+  // alpha==1 with beta==1, the (1,0) copy, and aliased w==y / w==x.
+  ZeroVector(out_ref);
+  int wax11_ref_status = ComputeWAXPBY_ref(n, 1.0, x, 1.0, y, out_ref);
+  const std::vector<double> wax11_ref = snapshot(out_ref);
+
+  ZeroVector(out_ref);
+  int waxcopy_ref_status = ComputeWAXPBY_ref(n, 1.0, x, 0.0, y, out_ref);
+  const std::vector<double> waxcopy_ref = snapshot(out_ref);
+
+  CopyVector(y, out_ref);
+  int waxwy_ref_status = ComputeWAXPBY_ref(n, 1.0, x, 0.5, out_ref, out_ref); // w == y
+  const std::vector<double> waxwy_ref = snapshot(out_ref);
+
+  CopyVector(x, out_ref);
+  int waxwx_ref_status = ComputeWAXPBY_ref(n, 1.0, out_ref, 0.5, y, out_ref); // w == x
+  const std::vector<double> waxwx_ref = snapshot(out_ref);
 
   ZeroVector(out_ref);
   int spmv_ref_status = ComputeSPMV_ref(A, x, out_ref);
@@ -206,6 +234,30 @@ int main(int argc, char **argv) {
     trace_disable();
   #endif
   const std::vector<double> wax_vec = snapshot(out_vec);
+
+  #ifdef SDV_TRACING
+    trace_enable();
+    trace_begin_region("WAXPBY paths");
+  #endif
+  ZeroVector(out_vec);
+  int wax11_vec_status = ComputeWAXPBY(n, 1.0, x, 1.0, y, out_vec, optimized);
+  const std::vector<double> wax11_vec = snapshot(out_vec);
+
+  ZeroVector(out_vec);
+  int waxcopy_vec_status = ComputeWAXPBY(n, 1.0, x, 0.0, y, out_vec, optimized);
+  const std::vector<double> waxcopy_vec = snapshot(out_vec);
+
+  CopyVector(y, out_vec);
+  int waxwy_vec_status = ComputeWAXPBY(n, 1.0, x, 0.5, out_vec, out_vec, optimized); // w == y
+  const std::vector<double> waxwy_vec = snapshot(out_vec);
+
+  CopyVector(x, out_vec);
+  int waxwx_vec_status = ComputeWAXPBY(n, 1.0, out_vec, 0.5, y, out_vec, optimized); // w == x
+  const std::vector<double> waxwx_vec = snapshot(out_vec);
+  #ifdef SDV_TRACING
+    trace_end_region("WAXPBY paths");
+    trace_disable();
+  #endif
 
   ZeroVector(out_vec);
   #ifdef SDV_TRACING
@@ -277,12 +329,16 @@ int main(int argc, char **argv) {
   failures += !compare("DotProduct (x!=y)", {dot_ref}, {dot_vec}, dot_ref_status, dot_vec_status);
   failures += !compare("DotProduct (x==y)", {dot_ref_eq}, {dot_vec_eq}, dot_ref_status_eq, dot_vec_status_eq);
   failures += !compare("WAXPBY", wax_ref, wax_vec, wax_ref_status, wax_vec_status);
+  failures += !compare("WAXPBY (alpha=1,beta=1)", wax11_ref, wax11_vec, wax11_ref_status, wax11_vec_status);
+  failures += !compare("WAXPBY (1,0) copy", waxcopy_ref, waxcopy_vec, waxcopy_ref_status, waxcopy_vec_status);
+  failures += !compare("WAXPBY (w==y)", waxwy_ref, waxwy_vec, waxwy_ref_status, waxwy_vec_status);
+  failures += !compare("WAXPBY (w==x)", waxwx_ref, waxwx_vec, waxwx_ref_status, waxwx_vec_status);
   failures += !compare("SPMV", spmv_ref, spmv_vec, spmv_ref_status, spmv_vec_status);
   failures += !compare("SYMGS", symgs_ref, symgs_vec, symgs_ref_status, symgs_vec_status);
   failures += !compare("Restriction", restriction_ref, restriction_vec, restriction_ref_status, restriction_vec_status);
   failures += !compare("Prolongation", prolongation_ref, prolongation_vec, prolongation_ref_status, prolongation_vec_status);
   failures += !compare("MG", mg_ref, mg_vec, mg_ref_status, mg_vec_status);
-  std::cout << "8 comparisons, " << failures << " failures\n";
+  std::cout << g_comparisons << " comparisons, " << failures << " failures\n";
 
   DeleteVector(x); DeleteVector(y);
   DeleteVector(out_ref); DeleteVector(out_vec);

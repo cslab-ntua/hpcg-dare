@@ -31,6 +31,25 @@ $(error OPENMP must be 0 or 1)
 endif
 BUILD_DIR := build_make_omp$(OPENMP)
 TARGET := $(BUILD_DIR)/verify_kernels
+REF_AUTOVEC ?= 0
+ifeq ($(REF_AUTOVEC),1)
+BENCH_BUILD_DIR := build_bench_autovec_omp$(OPENMP)
+BENCH_REF_FLAGS :=
+else ifeq ($(REF_AUTOVEC),0)
+BENCH_BUILD_DIR := build_bench_scalar_omp$(OPENMP)
+BENCH_REF_FLAGS := $(SCALAR_FLAGS)
+else ifneq ($(filter-out clean,$(MAKECMDGOALS)),)
+$(error REF_AUTOVEC must be 0 or 1)
+endif
+BENCH_TARGET := $(BENCH_BUILD_DIR)/bench_kernels
+ifeq ($(RAVE_EMULATION)-$(SDV_TRACING),1-1)
+BENCH_ITERS ?= 1
+BENCH_WARMUP ?= 0
+else
+BENCH_ITERS ?= 20
+BENCH_WARMUP ?= 2
+endif
+BENCH_KERNELS ?= all
 OUTPUT_DIR ?= results
 NX ?= 8
 NY ?= 8
@@ -43,12 +62,21 @@ SOURCES := ComputeDotProduct ComputeDotProduct_ref ComputeWAXPBY ComputeWAXPBY_r
  GenerateGeometry GenerateProblem GenerateProblem_ref SetupHalo SetupHalo_ref \
  GenerateCoarseProblem ComputeOptimalShapeXYZ MixedBaseCounter mytimer
 OBJECTS := $(BUILD_DIR)/main.o $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(SOURCES)))
+BENCH_SOURCES := $(SOURCES) OptimizeProblem
+BENCH_OBJECTS := $(BENCH_BUILD_DIR)/bench.o $(addprefix $(BENCH_BUILD_DIR)/,$(addsuffix .o,$(BENCH_SOURCES)))
 REFERENCE_NAMES := ComputeDotProduct_ref ComputeWAXPBY_ref ComputeSPMV_ref \
  ComputeSYMGS_ref ComputeRestriction_ref ComputeProlongation_ref ComputeMG_ref CG_ref
 REFERENCE_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(REFERENCE_NAMES)))
+BENCH_REFERENCE_OBJECTS := $(addprefix $(BENCH_BUILD_DIR)/,$(addsuffix .o,$(REFERENCE_NAMES)))
 
+DEBUG ?= 1
 # INCLUDE_FLAGS = -I../src -DHPCG_NO_MPI $(OMP_DEFS)
-INCLUDE_FLAGS = -I../src -DHPCG_NO_MPI -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_DEBUG $(OMP_DEFS)
+INCLUDE_FLAGS = -I../src -DHPCG_NO_MPI -DHPCG_CONTIGUOUS_ARRAYS $(OMP_DEFS)
+ifeq ($(DEBUG),1)
+INCLUDE_FLAGS += -DHPCG_DEBUG
+else ifneq ($(DEBUG),0)
+$(error DEBUG must be 0 or 1)
+endif
 
 ifeq ($(RAVE_EMULATION), 1)
 ifeq ($(SDV_TRACING), 1)
@@ -57,15 +85,19 @@ LDFLAGS += $(SDV_TRACE_C_LINK)
 endif
 endif
 
-.PHONY: all run test clean
+.PHONY: all run test bench bench-both run-bench clean
 all: $(TARGET)
 
 $(BUILD_DIR):
 	mkdir -p $@
 
-# Disable automatic vectorization in the reference oracle. Explicit RVV
-# restriction/prolongation in those same source files remain active.
+$(BENCH_BUILD_DIR):
+	mkdir -p $@
+
+# Disable automatic vectorization in the reference oracle, so the _ref kernels
+# stay strictly scalar and remain a valid baseline for the RVV kernels.
 $(REFERENCE_OBJECTS): EXTRA_FLAGS = $(SCALAR_FLAGS)
+$(BENCH_REFERENCE_OBJECTS): EXTRA_FLAGS = $(BENCH_REF_FLAGS)
 
 $(BUILD_DIR)/main.o: main.cpp Makefile | $(BUILD_DIR)
 	$(CXX) $(CPPFLAGS) $(INCLUDE_FLAGS) $(CXXFLAGS) $(COMMON_FLAGS) $(SCALAR_FLAGS)  -fno-fast-math -MMD -MP -c $< -o $@
@@ -76,8 +108,26 @@ $(BUILD_DIR)/%.o: ../src/%.cpp Makefile | $(BUILD_DIR)
 $(TARGET): $(OBJECTS)
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $(LDFLAGS) $(OBJECTS) $(LDLIBS) -o $@
 
+$(BENCH_BUILD_DIR)/bench.o: bench.cpp Makefile | $(BENCH_BUILD_DIR)
+	$(CXX) $(CPPFLAGS) $(INCLUDE_FLAGS) -DBENCH_REF_AUTOVEC=$(REF_AUTOVEC) $(CXXFLAGS) $(COMMON_FLAGS) $(SCALAR_FLAGS) -fno-fast-math -MMD -MP -c $< -o $@
+
+$(BENCH_BUILD_DIR)/%.o: ../src/%.cpp Makefile | $(BENCH_BUILD_DIR)
+	$(CXX) $(CPPFLAGS) $(INCLUDE_FLAGS) $(CXXFLAGS) $(COMMON_FLAGS) $(EXTRA_FLAGS) -MMD -MP -c $< -o $@
+
+$(BENCH_TARGET): $(BENCH_OBJECTS)
+	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $(LDFLAGS) $(BENCH_OBJECTS) $(LDLIBS) -o $@
+
+bench: $(BENCH_TARGET)
+
+bench-both:
+	$(MAKE) bench REF_AUTOVEC=0
+	$(MAKE) bench REF_AUTOVEC=1
+
 run: $(TARGET)
 	./$(TARGET) $(NX) $(NY) $(NZ) $(THREADS) $(OUTPUT_DIR)
+
+run-bench: $(BENCH_TARGET)
+	./$(BENCH_TARGET) $(NX) $(NY) $(NZ) $(THREADS) $(BENCH_ITERS) $(BENCH_WARMUP) --kernels $(BENCH_KERNELS)
 
 test: $(TARGET)
 	./$(TARGET) 8 8 8 1 results_make_threads1
@@ -88,6 +138,7 @@ endif
 
 clean:
 	$(RM) $(OBJECTS) $(OBJECTS:.o=.d) $(TARGET)
+	$(RM) -r build_bench_scalar_omp$(OPENMP) build_bench_autovec_omp$(OPENMP)
 
--include $(OBJECTS:.o=.d)
+-include $(OBJECTS:.o=.d) $(BENCH_OBJECTS:.o=.d)
 
