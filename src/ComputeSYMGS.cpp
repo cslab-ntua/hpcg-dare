@@ -20,6 +20,9 @@
 
 #include "ComputeSYMGS.hpp"
 // #include "ComputeSYMGS_ref.hpp"
+#ifndef HPCG_NO_MPI
+#include "ExchangeHalo.hpp"
+#endif
 #include <cassert>
 #include <cstdint>
 #include <riscv_vector.h>
@@ -58,7 +61,7 @@ int ComputeSYMGS( const SparseMatrix & A, const Vector & r, Vector & x) {
   assert(x.localLength==A.localNumberOfColumns); // Make sure x contain space for halo values
 
   #ifndef HPCG_NO_MPI
-    ExchangeHalo(A,x, 0);
+    ExchangeHalo(A, x);
   #endif
 
   const local_int_t nrow = A.localNumberOfRows;

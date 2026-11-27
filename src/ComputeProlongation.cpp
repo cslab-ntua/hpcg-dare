@@ -18,13 +18,42 @@
  HPCG routine
  */
 
+#include "ComputeProlongation.hpp"
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <riscv_vector.h>
 #ifndef HPCG_NO_OPENMP
 #include <omp.h>
 #endif
 
-#include "ComputeProlongation.hpp"
-#include <cassert>
-#include <riscv_vector.h>
+/**
+ * Compute x_f[f2c[i]] += x_c[i] over coarse indices [0, n) using contiguous
+ * reads for xcv/f2c and indexed updates on the full xfv vector.
+ */
+static void ProlongRange(const double * xcv, double * xfv,
+                         const local_int_t * f2c, size_t n) {
+  for (size_t vl; n > 0; n -= vl, xcv += vl, f2c += vl) {
+    vl = __riscv_vsetvl_e64m1(n);
+
+    vfloat64m1_t v_xc = __riscv_vle64_v_f64m1(xcv, vl);
+
+    vuint64m1_t idx;
+    if (sizeof(local_int_t) == 8) {
+      idx = __riscv_vle64_v_u64m1(reinterpret_cast<const uint64_t *>(f2c), vl);
+    } else {
+      vuint32mf2_t idx32 = __riscv_vle32_v_u32mf2(reinterpret_cast<const uint32_t *>(f2c), vl);
+      idx = __riscv_vzext_vf2_u64m1(idx32, vl);
+    }
+
+    idx = __riscv_vsll_vx_u64m1(idx, 3, vl);
+
+    vfloat64m1_t v_old = __riscv_vluxei64_v_f64m1(xfv, idx, vl);
+    vfloat64m1_t v_new = __riscv_vfadd_vv_f64m1(v_old, v_xc, vl);
+
+    __riscv_vsuxei64_v_f64m1(xfv, idx, v_new, vl);
+  }
+}
 
 /*!
   Routine to compute the coarse residual vector.
@@ -48,60 +77,24 @@ int ComputeProlongation(const SparseMatrix & Af, Vector & xf) {
   const double * const xcv = Af.mgData->xc->values;
   double * const xfv = xf.values;
 
-  #ifndef HPCG_NO_OPENMP
-    #pragma omp parallel
-      {
-        int tid = omp_get_thread_num();
-        int nthreads = omp_get_num_threads();
-
-        local_int_t chunk = nc / nthreads;
-        local_int_t start = tid * chunk;
-        local_int_t end = (tid == nthreads - 1) ? nc : start + chunk;
-
-        for (local_int_t i = start; i < end; ) {
-          size_t vl = __riscv_vsetvl_e64m1(end - i);
-
-          vfloat64m1_t v_xc = __riscv_vle64_v_f64m1(xcv + i, vl);
-
-    #if defined(HPCG_INDEX_64)
-          vuint64m1_t idx = __riscv_vle64_v_u64m1((const uint64_t *)(f2c + i), vl);
-    #else
-          vuint32mf2_t idx32 = __riscv_vle32_v_u32mf2((const uint32_t *)(f2c + i), vl);
-          vuint64m1_t idx = __riscv_vzext_vf2_u64m1(idx32, vl);
-    #endif
-
-          idx = __riscv_vsll_vx_u64m1(idx, 3, vl);
-
-          vfloat64m1_t v_old = __riscv_vluxei64_v_f64m1(xfv, idx, vl);
-          vfloat64m1_t v_new = __riscv_vfadd_vv_f64m1(v_old, v_xc, vl);
-
-          __riscv_vsuxei64_v_f64m1(xfv, idx, v_new, vl);
-
-          i += vl;
-        }
-      }
+  if (nc > 0) {
+  #ifdef HPCG_NO_OPENMP
+    ProlongRange(xcv, xfv, f2c, static_cast<size_t>(nc));
   #else
-    for (local_int_t i = 0; i < nc; ) {
-      size_t vl = __riscv_vsetvl_e64m1(nc - i);
-
-      vfloat64m1_t v_xc = __riscv_vle64_v_f64m1(xcv + i, vl);
-
-      #if defined(HPCG_INDEX_64)
-          vuint64m1_t idx = __riscv_vle64_v_u64m1((const uint64_t *)(f2c + i), vl);
-      #else
-          vuint32mf2_t idx32 = __riscv_vle32_v_u32mf2((const uint32_t *)(f2c + i), vl);
-          vuint64m1_t idx = __riscv_vzext_vf2_u64m1(idx32, vl);
-      #endif
-
-      idx = __riscv_vsll_vx_u64m1(idx, 3, vl);
-
-      vfloat64m1_t v_old = __riscv_vluxei64_v_f64m1(xfv, idx, vl);
-      vfloat64m1_t v_new = __riscv_vfadd_vv_f64m1(v_old, v_xc, vl);
-
-      __riscv_vsuxei64_v_f64m1(xfv, idx, v_new, vl);
-
-      i += vl;
+    #pragma omp parallel
+    {
+      const int tid = omp_get_thread_num();
+      const int nthreads = omp_get_num_threads();
+      const size_t len = static_cast<size_t>(nc);
+      const size_t chunk = len / nthreads;
+      const size_t start = static_cast<size_t>(tid) * chunk;
+      const size_t end = (tid == nthreads - 1) ? len : start + chunk;
+      if (start < end) {
+        ProlongRange(xcv + start, xfv, f2c + start, end - start);
+      }
     }
   #endif
+  }
+
   return 0;
 }
