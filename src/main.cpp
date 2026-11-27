@@ -60,6 +60,9 @@ using std::endl;
 #include "TestCG.hpp"
 #include "TestSymmetry.hpp"
 #include "TestNorms.hpp"
+#ifdef SDV_TRACING
+  #include "sdv_tracing.h"
+#endif
 
 /*!
   Main driver program: Construct synthetic problem, run V&V tests, compute benchmark parameters, run benchmark, report results.
@@ -79,6 +82,11 @@ int main(int argc, char * argv[]) {
   HPCG_Params params;
 
   HPCG_Init(&argc, &argv, params);
+
+#ifdef SDV_TRACING
+  trace_init();
+  trace_disable(); // Only the timed optimized CG phase is traced (see below).
+#endif
 
   // Check if QuickPath option is enabled.
   // If the running time is set to zero, we minimize all paths through the program
@@ -375,7 +383,15 @@ int main(int argc, char * argv[]) {
   for (int i=0; i< numberOfCgSets; ++i) {
     ZeroVector(x); // Zero out x
     printf("18 - Timed Optimized CG call - START - set %d\n", i);
+#ifdef SDV_TRACING
+    trace_enable();
+    trace_begin_region("CG");
+#endif
     ierr = CG( A, data, b, x, optMaxIters, optTolerance, niters, normr, normr0, &times[0], true);
+#ifdef SDV_TRACING
+    trace_end_region("CG");
+    trace_disable();
+#endif
     printf("18 - Timed Optimized CG call - FINISH - set %d\n", i);
     if (ierr) HPCG_fout << "Error in call to CG: " << ierr << ".\n" << endl;
     if (rank==0) HPCG_fout << "Call [" << i << "] Scaled Residual [" << normr/normr0 << "]" << endl;
