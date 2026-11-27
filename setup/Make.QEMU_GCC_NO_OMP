@@ -37,7 +37,13 @@ HPCG_LIBS     = -L/usr/riscv64-linux-gnu/lib
 # -DHPCG_NO_OPENMP         Define to disable OpenMP
 # -DHPCG_CONTIGUOUS_ARRAYS Define to have sparse matrix arrays long and contiguous
 # -DHPCG_DEBUG             Define to enable debugging output
-HPCG_OPTS     = -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_NO_OPENMP -DHPCG_NO_MPI -DHPCG_DEBUG
+DEBUG         ?= 1
+HPCG_OPTS      = -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_NO_OPENMP -DHPCG_NO_MPI
+ifeq ($(DEBUG),1)
+HPCG_OPTS     += -DHPCG_DEBUG
+else ifneq ($(DEBUG),0)
+$(error DEBUG must be 0 or 1)
+endif
 HPCG_DEFS     = $(HPCG_OPTS) $(HPCG_INCLUDES)
 
 # ----------------------------------------------------------------------

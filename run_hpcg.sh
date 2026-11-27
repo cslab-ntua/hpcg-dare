@@ -1,7 +1,13 @@
 #!/bin/bash
-# --- Execution / Emulation Mode ---
-# Options: "qemu", "rave", "banana" (baremetal)
-MODE="qemu"
+# --- Execution / Emulation & Build Options (override via env vars) ---
+# Examples:
+#   ./run_hpcg.sh                                          # RAVE, NO_OMP (CLANG_NO_OMP), bin/hpcg.dat (32^3)
+#   OPENMP=1 ./run_hpcg.sh                                 # RAVE, OMP (CLANG_OMP)
+#   MODE=banana OPENMP=1 DEBUG=0 THREADS="1 8" HPCG_DAT=hpcg64.dat ./run_hpcg.sh
+MODE="${MODE:-rave}"              # "qemu", "rave", "banana"
+OPENMP="${OPENMP:-0}"             # "0" (NO_OMP) or "1" (OpenMP)
+DEBUG="${DEBUG:-1}"               # "1" (-DHPCG_DEBUG) or "0" (release/timing build)
+HPCG_DAT="${HPCG_DAT:-hpcg.dat}"  # filename inside bin/, e.g. hpcg.dat, hpcg32.dat, hpcg64.dat
 
 # Define the absolute path to the main HPCG directory
 HPCG_ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -14,26 +20,52 @@ fi
 QEMU_LD_PREFIX="${QEMU_LD_PREFIX:-/usr/riscv64-linux-gnu}"
 QEMU_CPU="${QEMU_CPU:-max,vlen=1024}"
 
+if [ "$OPENMP" != "0" ] && [ "$OPENMP" != "1" ]; then
+    echo "ERROR: Unknown OPENMP='$OPENMP'. Expected '0' or '1'."
+    exit 1
+fi
+
+if [ "$DEBUG" != "0" ] && [ "$DEBUG" != "1" ]; then
+    echo "ERROR: Unknown DEBUG='$DEBUG'. Expected '0' or '1'."
+    exit 1
+fi
+
 # --- Environment & Configuration Setup ---
 if [ "$MODE" = "qemu" ]; then
-    BUILD_CONFIG="QEMU_GCC_OMP"
+    if [ -z "${BUILD_CONFIG:-}" ]; then
+        if [ "$OPENMP" = "1" ]; then BUILD_CONFIG="QEMU_GCC_OMP"; else BUILD_CONFIG="QEMU_GCC_NO_OMP"; fi
+    fi
 elif [ "$MODE" = "rave" ]; then
+    module purge || true
     module load llvm/cross/EPI-development
     module load rave/development/EPI
     module load sdv_trace/development
-    BUILD_CONFIG="CLANG_OMP"
+    if [ -z "${BUILD_CONFIG:-}" ]; then
+        if [ "$OPENMP" = "1" ]; then BUILD_CONFIG="CLANG_OMP"; else BUILD_CONFIG="CLANG_NO_OMP"; fi
+    fi
 elif [ "$MODE" = "banana" ]; then
+    module purge || true
     module load llvm/EPI-development
-    BUILD_CONFIG="CLANG_OMP"
+    if [ -z "${BUILD_CONFIG:-}" ]; then
+        if [ "$OPENMP" = "1" ]; then BUILD_CONFIG="CLANG_OMP"; else BUILD_CONFIG="CLANG_NO_OMP"; fi
+    fi
+else
+    echo "ERROR: Unknown MODE='$MODE'. Expected 'rave', 'qemu', or 'banana'."
+    exit 1
 fi
 
-# THREADS_TO_TEST=(1 2 4 8)
-THREADS_TO_TEST=(1)
+# Override thread list via env THREADS="1 8" or THREADS=8
+if [ -n "${THREADS:-}" ]; then
+    read -r -a THREADS_TO_TEST <<< "$THREADS"
+else
+    # THREADS_TO_TEST=(1 2 4 8)
+    THREADS_TO_TEST=(1)
+fi
 MAX_THREADS=8 # Used for GOMP_CPU_AFFINITY
 
 echo "========================================="
 echo "  Starting HPCG Build and Test Script"
-echo "  Mode: $MODE"
+echo "  Mode: $MODE | OPENMP: $OPENMP | DEBUG: $DEBUG | BUILD_CONFIG: $BUILD_CONFIG | Input: $HPCG_DAT"
 echo "  Root Directory: $HPCG_ROOT"
 echo "========================================="
 
@@ -41,18 +73,31 @@ echo "========================================="
 # We execute these commands from the project root directory
 cd "$HPCG_ROOT" || { echo "Error: Could not enter HPCG_ROOT."; exit 1; }
 
+if [ ! -f "bin/$HPCG_DAT" ]; then
+    echo "ERROR: Input file 'bin/$HPCG_DAT' not found."
+    exit 1
+fi
+
 echo "--- 1. Cleaning and Configuring ---"
 rm -rf build
 mkdir -p build
 cd build || { echo "Error: Could not enter 'build' directory."; exit 1; }
 
 echo "Running configure with $BUILD_CONFIG..."
-../configure "$BUILD_CONFIG"
+../configure "$BUILD_CONFIG" || exit 1
+
+cp -f "../bin/$HPCG_DAT" bin/hpcg.dat || exit 1
+echo "Using bin/hpcg.dat: $(tr '\n' ' ' < bin/hpcg.dat)"
 
 echo "--- 2. Building Project (make -j) ---"
 # Using the number of available cores for parallel compilation
 # You can set a fixed number like 'make -j8' if preferred
-make -j
+# In rave mode, build with SDV tracing regions enabled (needs sdv_trace module)
+MAKE_ARGS="DEBUG=$DEBUG"
+if [ "$MODE" = "rave" ]; then
+    MAKE_ARGS="$MAKE_ARGS RAVE_EMULATION=1"
+fi
+make -j $MAKE_ARGS || exit 1
 
 # Check if the executable was successfully created
 if [ ! -f bin/xhpcg ]; then
@@ -65,34 +110,40 @@ echo "Build successful."
 # 3. Running Benchmarks
 cd bin || { echo "Error: Could not enter 'bin' directory."; exit 1; }
 
-echo "--- 3. Running Benchmarks with OMP_NUM_THREADS: ${THREADS_TO_TEST[@]} ---"
+echo "--- 3. Running Benchmarks (OPENMP=$OPENMP, THREADS_TO_TEST=${THREADS_TO_TEST[*]}) ---"
 
-# Set the CPU affinity to cover the maximum threads we will use (0-7 for 8 threads)
-export GOMP_CPU_AFFINITY="0-$(($MAX_THREADS - 1))"
-echo "GOMP_CPU_AFFINITY set to: $GOMP_CPU_AFFINITY"
+if [ "$OPENMP" = "1" ]; then
+    # Set the CPU affinity to cover the maximum threads we will use (0-7 for 8 threads)
+    export GOMP_CPU_AFFINITY="0-$(($MAX_THREADS - 1))"
+    echo "GOMP_CPU_AFFINITY set to: $GOMP_CPU_AFFINITY"
+fi
 
 # Loop through the desired thread counts
 for threads in "${THREADS_TO_TEST[@]}"; do
-    echo "----------------------------------------"
-    echo "  Running xhpcg with OMP_NUM_THREADS=$threads"
-    
-    # Set the OMP environment variable
-    export OMP_NUM_THREADS="$threads"
-    
-    # Run the benchmark
-    if [ "$MODE" = "qemu" ]; then
-        { time "$QEMU_BIN" -L "$QEMU_LD_PREFIX" -cpu "$QEMU_CPU" ./xhpcg ; } 2>&1 | tee "hpcg_run_${threads}_threads.log"
-    elif [ "$MODE" = "rave" ]; then
-        { time trace_rave_1_0 ./xhpcg ; } 2>&1 | tee "hpcg_run_${threads}_threads.log"
-    else
-        { time ./xhpcg ; } 2>&1 | tee "hpcg_run_${threads}_threads.log"
+    if [ "$OPENMP" = "0" ] && [ "$threads" != "1" ]; then
+        echo "Skipping multi-thread case (threads=$threads) for OPENMP=0"
+        continue
     fi
 
-    echo "  Completed run with $threads threads."
+    echo "----------------------------------------"
+    echo "  Running xhpcg | BUILD_CONFIG=$BUILD_CONFIG | threads=$threads"
+
+    LOG_FILE="hpcg_run_omp${OPENMP}_${threads}_threads.log"
+
+    # Run the benchmark
+    if [ "$MODE" = "qemu" ]; then
+        { time OMP_NUM_THREADS="$threads" "$QEMU_BIN" -L "$QEMU_LD_PREFIX" -cpu "$QEMU_CPU" ./xhpcg ; } 2>&1 | tee "$LOG_FILE"
+    elif [ "$MODE" = "rave" ]; then
+        { time OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" trace_rave_1_0 ./xhpcg ; } 2>&1 | tee "$LOG_FILE"
+    else
+        { time OMP_NUM_THREADS="$threads" ./xhpcg ; } 2>&1 | tee "$LOG_FILE"
+    fi
+
+    echo "  Completed run with $threads thread(s)."
 done
 
-grep "^GFLOP/s Summary" hpcg*.txt
+grep "^GFLOP/s Summary" HPCG-Benchmark*.txt hpcg*.txt 2>/dev/null || true
 
 echo "========================================="
-echo "  Script finished. Results are in the bin directory."
+echo "  Script finished. Results are in build/bin."
 echo "========================================="

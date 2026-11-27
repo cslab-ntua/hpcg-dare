@@ -109,7 +109,13 @@ HPCG_LIBS     =
 #    *) Not generate debugging output.
 #
 #HPCG_OPTS     = -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_NO_OPENMP -DHPCG_NO_MPI -DHPCG_DEBUG
-HPCG_OPTS     = -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_NO_MPI -DHPCG_DEBUG
+DEBUG         ?= 1
+HPCG_OPTS      = -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_NO_MPI
+ifeq ($(DEBUG),1)
+HPCG_OPTS     += -DHPCG_DEBUG
+else ifneq ($(DEBUG),0)
+$(error DEBUG must be 0 or 1)
+endif
 #
 # ----------------------------------------------------------------------
 #
@@ -133,5 +139,17 @@ LINKFLAGS    = $(CXXFLAGS)
 ARCHIVER     = ar
 ARFLAGS      = r
 RANLIB       = echo
+#
+# ----------------------------------------------------------------------
+# - Optional RAVE/SDV tracing -------------------------------------------
+# Build with RAVE_EMULATION=1 (sdv_trace module loaded, so SDV_TRACE_INCL
+# and SDV_TRACE_C_LINK are set) to compile in the SDV tracing regions and
+# link against libsdv_trace. Run the result under rave/trace_rave_1_0.
+# ----------------------------------------------------------------------
+ifeq ($(RAVE_EMULATION),1)
+HPCG_OPTS     += -DSDV_TRACING
+HPCG_INCLUDES += $(SDV_TRACE_INCL)
+HPCG_LIBS     += $(SDV_TRACE_C_LINK)
+endif
 #
 # ----------------------------------------------------------------------
