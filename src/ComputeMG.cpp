@@ -45,7 +45,7 @@ int ComputeMG(const SparseMatrix  & A, const Vector & r, Vector & x) {
   A.isMgOptimized = true;
   assert(x.localLength==A.localNumberOfColumns); // Make sure x contain space for halo values
 
-  ZeroVector(x); // initialize x to zero
+  ZeroVectorRVV(x); // initialize x to zero
 
   int ierr = 0;
   if (A.mgData!=0) { // Go to next coarse level if defined

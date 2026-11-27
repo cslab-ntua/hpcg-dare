@@ -22,6 +22,10 @@
 #define VECTOR_HPP
 #include <cassert>
 #include <cstdlib>
+#if defined(__riscv_vector)
+#include <cstddef>
+#include <riscv_vector.h>
+#endif
 #include "Geometry.hpp"
 
 struct Vector_STRUCT {
@@ -57,7 +61,7 @@ inline void InitializeVector(Vector & v, local_int_t localLength) {
 inline void ZeroVector(Vector & v) {
   local_int_t localLength = v.localLength;
   double * vv = v.values;
-  for (int i=0; i<localLength; ++i) vv[i] = 0.0;
+  for (local_int_t i=0; i<localLength; ++i) vv[i] = 0.0;
   return;
 }
 /*!
@@ -81,7 +85,7 @@ inline void ScaleVectorValue(Vector & v, local_int_t index, double value) {
 inline void FillRandomVector(Vector & v) {
   local_int_t localLength = v.localLength;
   double * vv = v.values;
-  for (int i=0; i<localLength; ++i) vv[i] = rand() / (double)(RAND_MAX) + 1.0;
+  for (local_int_t i=0; i<localLength; ++i) vv[i] = rand() / (double)(RAND_MAX) + 1.0;
   return;
 }
 /*!
@@ -95,7 +99,58 @@ inline void CopyVector(const Vector & v, Vector & w) {
   assert(w.localLength >= localLength);
   double * vv = v.values;
   double * wv = w.values;
-  for (int i=0; i<localLength; ++i) wv[i] = vv[i];
+  for (local_int_t i=0; i<localLength; ++i) wv[i] = vv[i];
+  return;
+}
+
+/*!
+  Fill the input vector with zero values using RVV unit-stride stores
+  for optimized kernels without modifying the scalar reference path.
+
+  @param[inout] v - On entrance v is initialized, on exit all its values are zero.
+ */
+inline void ZeroVectorRVV(Vector & v) {
+  const local_int_t localLength = v.localLength;
+  if (localLength <= 0) return;
+  double * vv = v.values;
+#if defined(__riscv_vector)
+  size_t n = static_cast<size_t>(localLength);
+  const size_t vlmax = __riscv_vsetvl_e64m1(static_cast<size_t>(-1));
+  // Match the initial splat length to min(n, vlmax) so coarse MG grids do not touch excess lanes.
+  const size_t vl_init = (n < vlmax) ? __riscv_vsetvl_e64m1(n) : vlmax;
+  const vfloat64m1_t v_zero = __riscv_vfmv_v_f_f64m1(0.0, vl_init);
+  for (size_t vl; n > 0; n -= vl, vv += vl) {
+    vl = __riscv_vsetvl_e64m1(n);
+    __riscv_vse64_v_f64m1(vv, v_zero, vl);
+  }
+#else
+  for (local_int_t i = 0; i < localLength; ++i) vv[i] = 0.0;
+#endif
+  return;
+}
+
+/*!
+  Copy input vector to output vector using RVV unit-stride loads/stores
+  for optimized kernels without modifying the scalar reference path.
+
+  @param[in] v Input vector
+  @param[out] w Output vector
+ */
+inline void CopyVectorRVV(const Vector & v, Vector & w) {
+  const local_int_t localLength = v.localLength;
+  assert(w.localLength >= localLength);
+  if (localLength <= 0) return;
+  const double * vv = v.values;
+  double * wv = w.values;
+#if defined(__riscv_vector)
+  for (size_t n = static_cast<size_t>(localLength), vl; n > 0; n -= vl, vv += vl, wv += vl) {
+    vl = __riscv_vsetvl_e64m1(n);
+    vfloat64m1_t v_val = __riscv_vle64_v_f64m1(vv, vl);
+    __riscv_vse64_v_f64m1(wv, v_val, vl);
+  }
+#else
+  for (local_int_t i = 0; i < localLength; ++i) wv[i] = vv[i];
+#endif
   return;
 }
 
