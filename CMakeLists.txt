@@ -22,7 +22,7 @@ option(HPCG_ENABLE_OPENMP "Enable OpenMP support" OFF)
 add_executable( xhpcg src/main.cpp src/CG.cpp src/CG_ref.cpp src/TestCG.cpp
     src/ComputeResidual.cpp src/ExchangeHalo.cpp src/GenerateGeometry.cpp
     src/GenerateProblem.cpp src/GenerateProblem_ref.cpp src/CheckProblem.cpp
-    src/OptimizeProblem.cpp src/ReadHpcgDat.cpp src/ReportResults.cpp
+    src/OptimizeProblem.cpp src/VecOpt.cpp src/ReadHpcgDat.cpp src/ReportResults.cpp
     src/SetupHalo.cpp src/SetupHalo_ref.cpp src/TestSymmetry.cpp
     src/TestNorms.cpp src/WriteProblem.cpp src/YAML_Doc.cpp
     src/YAML_Element.cpp src/ComputeDotProduct.cpp

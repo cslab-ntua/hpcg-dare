@@ -17,6 +17,7 @@ HPCG_DEPS = src/CG.o \
 	    src/CheckProblem.o \
 	    src/MixedBaseCounter.o \
 	    src/OptimizeProblem.o \
+	    src/VecOpt.o \
 	    src/ReadHpcgDat.o \
 	    src/ReportResults.o \
 	    src/SetupHalo.o \
@@ -50,7 +51,7 @@ HPCG_DEPS = src/CG.o \
 
 # These header files are included in many source files, so we recompile every file if one or more of these header is modified.
 PRIMARY_HEADERS = HPCG_SRC_PATH/src/Geometry.hpp HPCG_SRC_PATH/src/SparseMatrix.hpp HPCG_SRC_PATH/src/Vector.hpp HPCG_SRC_PATH/src/CGData.hpp \
-                  HPCG_SRC_PATH/src/MGData.hpp HPCG_SRC_PATH/src/hpcg.hpp
+                  HPCG_SRC_PATH/src/MGData.hpp HPCG_SRC_PATH/src/VecOpt.hpp HPCG_SRC_PATH/src/hpcg.hpp
 
 all: bin/xhpcg
 
@@ -96,6 +97,9 @@ src/MixedBaseCounter.o: HPCG_SRC_PATH/src/MixedBaseCounter.cpp HPCG_SRC_PATH/src
 	$(CXX) -c $(CXXFLAGS) -IHPCG_SRC_PATH/src $< -o $@
 
 src/OptimizeProblem.o: HPCG_SRC_PATH/src/OptimizeProblem.cpp HPCG_SRC_PATH/src/OptimizeProblem.hpp $(PRIMARY_HEADERS)
+	$(CXX) -c $(CXXFLAGS) -IHPCG_SRC_PATH/src $< -o $@
+
+src/VecOpt.o: HPCG_SRC_PATH/src/VecOpt.cpp HPCG_SRC_PATH/src/VecOpt.hpp $(PRIMARY_HEADERS)
 	$(CXX) -c $(CXXFLAGS) -IHPCG_SRC_PATH/src $< -o $@
 
 src/ReadHpcgDat.o: HPCG_SRC_PATH/src/ReadHpcgDat.cpp HPCG_SRC_PATH/src/ReadHpcgDat.hpp $(PRIMARY_HEADERS)

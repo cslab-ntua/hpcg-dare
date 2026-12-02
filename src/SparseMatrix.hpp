@@ -26,6 +26,7 @@
 #include "Geometry.hpp"
 #include "Vector.hpp"
 #include "MGData.hpp"
+#include "VecOpt.hpp"
 #if __cplusplus < 201103L
 // for C++03
 #include <map>
@@ -142,6 +143,7 @@ inline void ReplaceMatrixDiagonal(SparseMatrix & A, Vector & diagonal) {
     double * dv = diagonal.values;
     assert(A.localNumberOfRows==diagonal.localLength);
     for (local_int_t i=0; i<A.localNumberOfRows; ++i) *(curDiagA[i]) = dv[i];
+  if (A.optimizationData != 0) RefreshVecOptDiagonal(A);
   return;
 }
 /*!
@@ -180,6 +182,7 @@ inline void DeleteMatrix(SparseMatrix & A) {
   if (A.geom!=0) { DeleteGeometry(*A.geom); delete A.geom; A.geom = 0;}
   if (A.Ac!=0) { DeleteMatrix(*A.Ac); delete A.Ac; A.Ac = 0;} // Delete coarse matrix
   if (A.mgData!=0) { DeleteMGData(*A.mgData); delete A.mgData; A.mgData = 0;} // Delete MG data
+  if (A.optimizationData!=0) { FreeVecOpt(A.optimizationData); A.optimizationData = 0;}
   return;
 }
 

@@ -24,6 +24,7 @@
 #include <cassert>
 #include "SparseMatrix.hpp"
 #include "Vector.hpp"
+#include "VecOpt.hpp"
 
 struct MGData_STRUCT {
   int numberOfPresmootherSteps; // Call ComputeSYMGS this many times prior to coarsening
@@ -72,6 +73,7 @@ inline void DeleteMGData(MGData & data) {
   delete data.Axf;
   delete data.rc;
   delete data.xc;
+  if (data.optimizationData != 0) { FreeVecOpt(data.optimizationData); data.optimizationData = 0; }
   return;
 }
 
