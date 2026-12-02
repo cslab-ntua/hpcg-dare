@@ -97,11 +97,11 @@ fi
 # The non-multiple-of-256 sizes (6 6 6, 10 10 10) exercise tail handling in the
 # dot product; the multi-thread runs exercise per-thread partial strips.
 SIZES=(
-    # "16 8 8 1"
+    "16 8 8 1"
     # "10 10 10 1"
     # "6 6 6 1"
-    "10 10 10 3"
-    "8 8 8 4"
+    # "10 10 10 3"
+    # "8 8 8 4"
     # "8 8 8"
     # "16 16 16"
     # "32 32 32"

@@ -13,10 +13,13 @@
   #include "sdv_tracing.h"
 #endif
 #include "hpcg.hpp"
+#include "CGData.hpp"
 #include "GenerateGeometry.hpp"
 #include "GenerateProblem_ref.hpp"
 #include "SetupHalo_ref.hpp"
 #include "GenerateCoarseProblem.hpp"
+#include "OptimizeProblem.hpp"
+#include "VecOpt.hpp"
 #include "ComputeDotProduct.hpp"
 #include "ComputeDotProduct_ref.hpp"
 #include "ComputeWAXPBY.hpp"
@@ -62,6 +65,100 @@ bool compare(const char *name, const std::vector<double> &ref,
   std::cout << (pass ? "PASS " : "FAIL ") << name
             << " max_abs_error=" << max_error << '\n';
   return pass;
+}
+
+static bool VerifyVecOptSetup(SparseMatrix &A, CGData &cgdata,
+                              Vector &b, Vector &initial, Vector &exact) {
+  ++g_comparisons;
+  int opt_status = OptimizeProblem(A, cgdata, b, initial, exact);
+  double opt_mem = OptimizeProblemMemoryUse(A);
+  bool ok = (opt_status == 0) && (opt_mem > 0.0);
+  size_t mismatches = 0;
+
+  for (const SparseMatrix *level = &A; level != 0; level = level->Ac) {
+    if (level->optimizationData == 0) {
+      ok = false;
+      ++mismatches;
+      continue;
+    }
+    const VecOpt *opt = static_cast<const VecOpt *>(level->optimizationData);
+    if (level->mgData != 0) {
+      const local_int_t nc = level->mgData->rc->localLength;
+      if (opt->f2cOff.size() != static_cast<size_t>(nc)) {
+        ok = false;
+        ++mismatches;
+      } else {
+        const local_int_t *const f2c = level->mgData->f2cOperator;
+        for (local_int_t i = 0; i < nc; ++i) {
+          const uint32_t expected =
+              static_cast<uint32_t>(f2c[i]) * static_cast<uint32_t>(sizeof(double));
+          if (opt->f2cOff[static_cast<size_t>(i)] != expected) {
+            ok = false;
+            ++mismatches;
+          }
+        }
+      }
+    }
+  }
+
+  std::cout << (ok ? "PASS " : "FAIL ")
+            << "OptimizeProblem (f2cOff) mismatches=" << mismatches
+            << " mem_bytes=" << opt_mem << '\n';
+  return ok;
+}
+
+static int VerifyReplaceDiagonalPair(const char *spmv_label, const char *symgs_label,
+                                     SparseMatrix &A, Vector &x, const Vector &b,
+                                     Vector &out_ref, Vector &out_vec) {
+  int failures = 0;
+
+  ZeroVector(out_ref);
+  const int spmv_ref_status = ComputeSPMV_ref(A, x, out_ref);
+  const std::vector<double> spmv_ref_vals = snapshot(out_ref);
+
+  ZeroVector(out_vec);
+  const int spmv_vec_status = ComputeSPMV(A, x, out_vec);
+  const std::vector<double> spmv_vec_vals = snapshot(out_vec);
+  failures += !compare(spmv_label, spmv_ref_vals, spmv_vec_vals,
+                       spmv_ref_status, spmv_vec_status);
+
+  CopyVector(x, out_ref);
+  const int symgs_ref_status = ComputeSYMGS_ref(A, b, out_ref);
+  const std::vector<double> symgs_ref_vals = snapshot(out_ref);
+
+  CopyVector(x, out_vec);
+  const int symgs_vec_status = ComputeSYMGS(A, b, out_vec);
+  const std::vector<double> symgs_vec_vals = snapshot(out_vec);
+  failures += !compare(symgs_label, symgs_ref_vals, symgs_vec_vals,
+                       symgs_ref_status, symgs_vec_status);
+
+  return failures;
+}
+
+static int VerifyReplaceDiagonalLifecycle(SparseMatrix &A, Vector &x,
+                                          const Vector &b, Vector &out_ref,
+                                          Vector &out_vec) {
+  const local_int_t n = A.localNumberOfRows;
+  Vector origDiagA, scaledDiagA;
+  InitializeVector(origDiagA, n);
+  InitializeVector(scaledDiagA, n);
+  CopyMatrixDiagonal(A, origDiagA);
+  for (local_int_t i = 0; i < n; ++i) {
+    scaledDiagA.values[i] = origDiagA.values[i] * static_cast<double>((i % 7) + 2);
+  }
+
+  int failures = 0;
+  ReplaceMatrixDiagonal(A, scaledDiagA);
+  failures += VerifyReplaceDiagonalPair("SPMV (diag scaled)", "SYMGS (diag scaled)",
+                                        A, x, b, out_ref, out_vec);
+
+  ReplaceMatrixDiagonal(A, origDiagA);
+  failures += VerifyReplaceDiagonalPair("SPMV (diag restored)", "SYMGS (diag restored)",
+                                        A, x, b, out_ref, out_vec);
+
+  DeleteVector(origDiagA);
+  DeleteVector(scaledDiagA);
+  return failures;
 }
 
 int main(int argc, char **argv) {
@@ -127,6 +224,9 @@ int main(int argc, char **argv) {
   }
   const local_int_t n = A.localNumberOfRows;
   const local_int_t ncol = A.localNumberOfColumns;
+
+  CGData cgdata;
+  InitializeSparseCGData(A, cgdata);
 
   Vector x, y, out_ref, out_vec;
   InitializeVector(x, ncol);
@@ -197,6 +297,10 @@ int main(int argc, char **argv) {
   ZeroVector(out_ref);
   int mg_ref_status = ComputeMG_ref(A, b, out_ref);
   const std::vector<double> mg_ref = snapshot(out_ref);
+
+  // Build VecOpt optimization state before exercising optimized kernels.
+  int failures = 0;
+  failures += !VerifyVecOptSetup(A, cgdata, b, initial, exact);
 
   // 3. ALL VECTORISED CALLS SECOND, using the same original inputs.
   std::cout << "Vectorised kernels\n";
@@ -325,7 +429,6 @@ int main(int argc, char **argv) {
   const std::vector<double> mg_vec = snapshot(out_vec);
 
   // 4. COMPARE THE SAVED RESULTS.
-  int failures = 0;
   failures += !compare("DotProduct (x!=y)", {dot_ref}, {dot_vec}, dot_ref_status, dot_vec_status);
   failures += !compare("DotProduct (x==y)", {dot_ref_eq}, {dot_vec_eq}, dot_ref_status_eq, dot_vec_status_eq);
   failures += !compare("WAXPBY", wax_ref, wax_vec, wax_ref_status, wax_vec_status);
@@ -338,8 +441,10 @@ int main(int argc, char **argv) {
   failures += !compare("Restriction", restriction_ref, restriction_vec, restriction_ref_status, restriction_vec_status);
   failures += !compare("Prolongation", prolongation_ref, prolongation_vec, prolongation_ref_status, prolongation_vec_status);
   failures += !compare("MG", mg_ref, mg_vec, mg_ref_status, mg_vec_status);
+  failures += VerifyReplaceDiagonalLifecycle(A, x, b, out_ref, out_vec);
   std::cout << g_comparisons << " comparisons, " << failures << " failures\n";
 
+  DeleteCGData(cgdata);
   DeleteVector(x); DeleteVector(y);
   DeleteVector(out_ref); DeleteVector(out_vec);
   DeleteVector(b); DeleteVector(initial); DeleteVector(exact);

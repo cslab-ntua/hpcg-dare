@@ -511,7 +511,8 @@ int main(int argc, char **argv) {
   const Clock::time_point opt_t1 = Clock::now();
   const double opt_setup_ms = std::chrono::duration<double, std::milli>(opt_t1 - opt_t0).count();
   std::cout << "OptimizeProblem setup: " << std::fixed << std::setprecision(4)
-            << opt_setup_ms << " ms\n";
+            << opt_setup_ms << " ms | mem: " << std::setprecision(0)
+            << OptimizeProblemMemoryUse(A) << " B" << std::defaultfloat << "\n";
 
   bool optimized = true;
   if (enabled[K_DOT_XY]) {

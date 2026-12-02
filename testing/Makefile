@@ -60,9 +60,9 @@ SOURCES := ComputeDotProduct ComputeDotProduct_ref ComputeWAXPBY ComputeWAXPBY_r
  ComputeRestriction ComputeRestriction_ref ComputeProlongation \
  ComputeProlongation_ref ComputeMG ComputeMG_ref CG CG_ref \
  GenerateGeometry GenerateProblem GenerateProblem_ref SetupHalo SetupHalo_ref \
- GenerateCoarseProblem ComputeOptimalShapeXYZ MixedBaseCounter mytimer
+ GenerateCoarseProblem ComputeOptimalShapeXYZ MixedBaseCounter OptimizeProblem VecOpt mytimer
 OBJECTS := $(BUILD_DIR)/main.o $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(SOURCES)))
-BENCH_SOURCES := $(SOURCES) OptimizeProblem
+BENCH_SOURCES := $(SOURCES)
 BENCH_OBJECTS := $(BENCH_BUILD_DIR)/bench.o $(addprefix $(BENCH_BUILD_DIR)/,$(addsuffix .o,$(BENCH_SOURCES)))
 REFERENCE_NAMES := ComputeDotProduct_ref ComputeWAXPBY_ref ComputeSPMV_ref \
  ComputeSYMGS_ref ComputeRestriction_ref ComputeProlongation_ref ComputeMG_ref CG_ref
