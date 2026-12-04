@@ -99,10 +99,38 @@ static bool VerifyVecOptSetup(SparseMatrix &A, CGData &cgdata,
         }
       }
     }
+#if defined(HPCG_FORMAT_SELLC)
+    const size_t nRows = static_cast<size_t>(level->localNumberOfRows);
+    const size_t nChunks = opt->spmv.numChunks();
+    if (nRows > 0) {
+      if (opt->spmv.empty() ||
+          opt->spmv.chunkFirst.size() != nChunks + 1 ||
+          opt->spmv.chunkData.size() != nChunks + 1 ||
+          opt->spmv.chunkFirst.front() != 0 ||
+          opt->spmv.chunkFirst.back() != level->localNumberOfRows ||
+          opt->spmv.chunkData.front() != 0 ||
+          opt->spmv.chunkData.back() != opt->spmv.val.size() ||
+          opt->spmv.off.size() != opt->spmv.val.size() ||
+          opt->spmvDiag.size() != nRows) {
+        ok = false;
+        ++mismatches;
+      } else {
+        for (size_t r = 0; r < nRows; ++r) {
+          const size_t slot = opt->spmvDiag[r];
+          if (slot >= opt->spmv.val.size() ||
+              opt->spmv.val[slot] != *(level->matrixDiagonal[r])) {
+            ok = false;
+            ++mismatches;
+            break;
+          }
+        }
+      }
+    }
+#endif
   }
 
   std::cout << (ok ? "PASS " : "FAIL ")
-            << "OptimizeProblem (f2cOff) mismatches=" << mismatches
+            << "OptimizeProblem (" << VecOptFormatName() << ") mismatches=" << mismatches
             << " mem_bytes=" << opt_mem << '\n';
   return ok;
 }

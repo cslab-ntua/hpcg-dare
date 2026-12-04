@@ -427,6 +427,7 @@ int main(int argc, char **argv) {
   std::cout << "HPCG Kernel Benchmark"
             << " | grid=" << nx << "x" << ny << "x" << nz
             << " (nrow=" << n << ", nnz=" << A.localNumberOfNonzeros << ", mg_levels=" << mg_levels << ")"
+            << " | format=" << VecOptFormatName()
             << " | threads=" << threads
             << " | iters=" << iters << " warmup=" << warmup
             << " | ref_mode=" << (BENCH_REF_AUTOVEC ? "autovec" : "scalar")

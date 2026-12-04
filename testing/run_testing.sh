@@ -1,11 +1,12 @@
 #!/bin/bash
 
-# Configuration options (override via env vars, e.g. MODE=banana OPENMP=1 ./run_testing.sh)
+# Configuration options (override via env vars, e.g. MODE=banana OPENMP=1 MATRIX_FORMAT=SELLC ./run_testing.sh)
 # MODE="${MODE:-qemu}" # "qemu", "rave", "banana"
 MODE="${MODE:-rave}"
 OPENMP="${OPENMP:-1}"
 OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 DEBUG="${DEBUG:-1}"
+MATRIX_FORMAT="${MATRIX_FORMAT:-SELLC}" # "SELLC" or "CSR"
 
 if [ "$OPENMP" != "0" ] && [ "$OPENMP" != "1" ]; then
     echo "ERROR: Unknown OPENMP='$OPENMP'. Expected '0' or '1'."
@@ -16,6 +17,12 @@ if [ "$DEBUG" != "0" ] && [ "$DEBUG" != "1" ]; then
     echo "ERROR: Unknown DEBUG='$DEBUG'. Expected '0' or '1'."
     exit 1
 fi
+
+if [ "$MATRIX_FORMAT" != "SELLC" ] && [ "$MATRIX_FORMAT" != "CSR" ]; then
+    echo "ERROR: Unknown MATRIX_FORMAT='$MATRIX_FORMAT'. Expected 'SELLC' or 'CSR'."
+    exit 1
+fi
+FORMAT_TAG="$(echo "$MATRIX_FORMAT" | tr '[:upper:]' '[:lower:]')"
 
 # Define root
 TESTING_ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +36,7 @@ QEMU_CPU="${QEMU_CPU:-max,vlen=1024}"
 
 echo "========================================="
 echo "  Starting Testing Build and Run Script"
-echo "  Mode: $MODE | OPENMP: $OPENMP | DEBUG: $DEBUG"
+echo "  Mode: $MODE | OPENMP: $OPENMP | DEBUG: $DEBUG | FORMAT: $MATRIX_FORMAT"
 echo "========================================="
 
 # 1. Load modules if needed
@@ -53,7 +60,7 @@ cd "$TESTING_ROOT" || { echo "Error: Could not enter TESTING_ROOT."; exit 1; }
 
 # 2. Build
 echo "--- 1. Building ---"
-make clean OPENMP="$OPENMP" || exit 1
+make clean OPENMP="$OPENMP" MATRIX_FORMAT="$MATRIX_FORMAT" || exit 1
 
 if [ "$MODE" = "qemu" ]; then
     make -j all \
@@ -62,6 +69,7 @@ if [ "$MODE" = "qemu" ]; then
         RAVE_EMULATION=0 \
         SDV_TRACING=0 \
         DEBUG="$DEBUG" \
+        MATRIX_FORMAT="$MATRIX_FORMAT" \
         OPENMP="$OPENMP" || exit 1
 elif [ "$MODE" = "rave" ]; then
     make -j all \
@@ -71,6 +79,7 @@ elif [ "$MODE" = "rave" ]; then
         RAVE_EMULATION=1 \
         SDV_TRACING=1 \
         DEBUG="$DEBUG" \
+        MATRIX_FORMAT="$MATRIX_FORMAT" \
         OPENMP="$OPENMP" || exit 1
 else
     make -j all \
@@ -80,13 +89,14 @@ else
         RAVE_EMULATION=0 \
         SDV_TRACING=0 \
         DEBUG="$DEBUG" \
+        MATRIX_FORMAT="$MATRIX_FORMAT" \
         OPENMP="$OPENMP" || exit 1
 fi
 
 # 3. Run
 echo "--- 2. Running ---"
 # Set target executable path
-TARGET="build_make_omp${OPENMP}/verify_kernels"
+TARGET="build_make_omp${OPENMP}_${FORMAT_TAG}/verify_kernels"
 
 if [ ! -f "$TARGET" ]; then
     echo "ERROR: Executable '$TARGET' not found."
@@ -128,11 +138,11 @@ for size in "${SIZES[@]}"; do
         OMP_NUM_THREADS="$threads" "$QEMU_BIN" -L "$QEMU_LD_PREFIX" -cpu "$QEMU_CPU" "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$out_dir"
     elif [ "$MODE" = "rave" ]; then
         echo "Running with rave..."
-        # OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" rave "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$out_dir"
-        OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" trace_rave_1_0 "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$out_dir"
+        OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" rave "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$out_dir"
+        # OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" trace_rave_1_0 "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$out_dir"
         mkdir -p results
         if [ -f "verify_kernels_rave.csv" ]; then
-            cp -f "verify_kernels_rave.csv" "results/verify_kernels_rave_${nx}x${ny}x${nz}_omp${OPENMP}_t${threads}.csv"
+            cp -f "verify_kernels_rave.csv" "results/verify_kernels_rave_${nx}x${ny}x${nz}_${FORMAT_TAG}_omp${OPENMP}_t${threads}.csv"
         fi
     else
         echo "Running natively..."

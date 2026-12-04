@@ -29,16 +29,26 @@ THREADS ?= 1
 else
 $(error OPENMP must be 0 or 1)
 endif
-BUILD_DIR := build_make_omp$(OPENMP)
+MATRIX_FORMAT ?= SELLC
+ifeq ($(MATRIX_FORMAT),SELLC)
+FORMAT_DEFS := -DHPCG_FORMAT_SELLC
+FORMAT_TAG := sellc
+else ifeq ($(MATRIX_FORMAT),CSR)
+FORMAT_DEFS := -DHPCG_FORMAT_CSR
+FORMAT_TAG := csr
+else ifneq ($(MAKECMDGOALS),clean)
+$(error MATRIX_FORMAT must be SELLC or CSR)
+endif
+BUILD_DIR := build_make_omp$(OPENMP)_$(FORMAT_TAG)
 TARGET := $(BUILD_DIR)/verify_kernels
 REF_AUTOVEC ?= 0
 ifeq ($(REF_AUTOVEC),1)
-BENCH_BUILD_DIR := build_bench_autovec_omp$(OPENMP)
+BENCH_BUILD_DIR := build_bench_autovec_omp$(OPENMP)_$(FORMAT_TAG)
 BENCH_REF_FLAGS :=
 else ifeq ($(REF_AUTOVEC),0)
-BENCH_BUILD_DIR := build_bench_scalar_omp$(OPENMP)
+BENCH_BUILD_DIR := build_bench_scalar_omp$(OPENMP)_$(FORMAT_TAG)
 BENCH_REF_FLAGS := $(SCALAR_FLAGS)
-else ifneq ($(filter-out clean,$(MAKECMDGOALS)),)
+else ifneq ($(MAKECMDGOALS),clean)
 $(error REF_AUTOVEC must be 0 or 1)
 endif
 BENCH_TARGET := $(BENCH_BUILD_DIR)/bench_kernels
@@ -71,7 +81,7 @@ BENCH_REFERENCE_OBJECTS := $(addprefix $(BENCH_BUILD_DIR)/,$(addsuffix .o,$(REFE
 
 DEBUG ?= 1
 # INCLUDE_FLAGS = -I../src -DHPCG_NO_MPI $(OMP_DEFS)
-INCLUDE_FLAGS = -I../src -DHPCG_NO_MPI -DHPCG_CONTIGUOUS_ARRAYS $(OMP_DEFS)
+INCLUDE_FLAGS = -I../src -DHPCG_NO_MPI -DHPCG_CONTIGUOUS_ARRAYS $(OMP_DEFS) $(FORMAT_DEFS)
 ifeq ($(DEBUG),1)
 INCLUDE_FLAGS += -DHPCG_DEBUG
 else ifneq ($(DEBUG),0)
@@ -120,8 +130,8 @@ $(BENCH_TARGET): $(BENCH_OBJECTS)
 bench: $(BENCH_TARGET)
 
 bench-both:
-	$(MAKE) bench REF_AUTOVEC=0
-	$(MAKE) bench REF_AUTOVEC=1
+	$(MAKE) bench REF_AUTOVEC=0 MATRIX_FORMAT=$(MATRIX_FORMAT)
+	$(MAKE) bench REF_AUTOVEC=1 MATRIX_FORMAT=$(MATRIX_FORMAT)
 
 run: $(TARGET)
 	./$(TARGET) $(NX) $(NY) $(NZ) $(THREADS) $(OUTPUT_DIR)
@@ -138,7 +148,7 @@ endif
 
 clean:
 	$(RM) $(OBJECTS) $(OBJECTS:.o=.d) $(TARGET)
-	$(RM) -r build_bench_scalar_omp$(OPENMP) build_bench_autovec_omp$(OPENMP)
+	$(RM) -r build_bench_scalar_omp$(OPENMP)_$(FORMAT_TAG) build_bench_autovec_omp$(OPENMP)_$(FORMAT_TAG)
 
 -include $(OBJECTS:.o=.d) $(BENCH_OBJECTS:.o=.d)
 

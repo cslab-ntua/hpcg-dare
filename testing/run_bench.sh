@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Configuration options (override via env vars, e.g. MODE=banana REF_AUTOVEC=both ./run_bench.sh)
+# Configuration options (override via env vars, e.g. MODE=banana MATRIX_FORMAT=SELLC REF_AUTOVEC=both ./run_bench.sh)
 MODE="${MODE:-rave}"          # "qemu", "rave", "banana"
 # MODE="banana"
 REF_AUTOVEC="${REF_AUTOVEC:-0}" # "0" (scalar _ref), "1" (auto-vec _ref), or "both"
@@ -8,6 +8,7 @@ REF_AUTOVEC="${REF_AUTOVEC:-0}" # "0" (scalar _ref), "1" (auto-vec _ref), or "bo
 KERNELS="${KERNELS:-all}" # "all", "spmv", "symgs", "dot", "waxpby", "restriction", "prolongation", "mg", or comma list
 # KERNELS="spmv,symgs,mg"
 DEBUG="${DEBUG:-1}"             # "1" (-DHPCG_DEBUG) or "0" (release/timing build)
+MATRIX_FORMAT="${MATRIX_FORMAT:-SELLC}" # "SELLC" or "CSR"
 if [ "$MODE" = "rave" ]; then
     OPENMP="${OPENMP:-0}"               # default NO_OMP on RAVE to avoid 1-thread libomp overhead
 else
@@ -25,6 +26,12 @@ if [ "$DEBUG" != "0" ] && [ "$DEBUG" != "1" ]; then
     exit 1
 fi
 
+if [ "$MATRIX_FORMAT" != "SELLC" ] && [ "$MATRIX_FORMAT" != "CSR" ]; then
+    echo "ERROR: Unknown MATRIX_FORMAT='$MATRIX_FORMAT'. Expected 'SELLC' or 'CSR'."
+    exit 1
+fi
+FORMAT_TAG="$(echo "$MATRIX_FORMAT" | tr '[:upper:]' '[:lower:]')"
+
 TESTING_ROOT="$(cd "$(dirname "$0")" && pwd)"
 
 QEMU_BIN="${QEMU_BIN:-${TESTING_ROOT}/../../../vec_sdv1/build/qemu-riscv64}"
@@ -36,7 +43,7 @@ QEMU_CPU="${QEMU_CPU:-max,vlen=1024}"
 
 echo "========================================="
 echo "  Starting Benchmark Build and Run Script"
-echo "  Mode: $MODE | REF_AUTOVEC: $REF_AUTOVEC | KERNELS: $KERNELS | OPENMP: $OPENMP | DEBUG: $DEBUG"
+echo "  Mode: $MODE | FORMAT: $MATRIX_FORMAT | REF_AUTOVEC: $REF_AUTOVEC | KERNELS: $KERNELS | OPENMP: $OPENMP | DEBUG: $DEBUG"
 echo "========================================="
 
 # 1. Load modules if needed
@@ -91,10 +98,10 @@ fi
 
 # 3. Clean once, then build & run each requested REF_AUTOVEC mode
 echo "--- 1. Cleaning ---"
-make clean OPENMP="$OPENMP" REF_AUTOVEC=0 || exit 1
+make clean OPENMP="$OPENMP" MATRIX_FORMAT="$MATRIX_FORMAT" REF_AUTOVEC=0 || exit 1
 
 for ref_mode in "${REF_MODES[@]}"; do
-    echo "--- 2. Building (REF_AUTOVEC=$ref_mode) ---"
+    echo "--- 2. Building (FORMAT=$MATRIX_FORMAT, REF_AUTOVEC=$ref_mode) ---"
     if [ "$MODE" = "qemu" ]; then
         make -j bench \
             OCT_QEMU_EMULATION=1 \
@@ -102,6 +109,7 @@ for ref_mode in "${REF_MODES[@]}"; do
             RAVE_EMULATION=0 \
             SDV_TRACING=0 \
             DEBUG="$DEBUG" \
+            MATRIX_FORMAT="$MATRIX_FORMAT" \
             OPENMP="$OPENMP" \
             REF_AUTOVEC="$ref_mode" || exit 1
     elif [ "$MODE" = "rave" ]; then
@@ -112,6 +120,7 @@ for ref_mode in "${REF_MODES[@]}"; do
             RAVE_EMULATION=1 \
             SDV_TRACING=1 \
             DEBUG="$DEBUG" \
+            MATRIX_FORMAT="$MATRIX_FORMAT" \
             OPENMP="$OPENMP" \
             REF_AUTOVEC="$ref_mode" || exit 1
     else
@@ -122,14 +131,15 @@ for ref_mode in "${REF_MODES[@]}"; do
             RAVE_EMULATION=0 \
             SDV_TRACING=0 \
             DEBUG="$DEBUG" \
+            MATRIX_FORMAT="$MATRIX_FORMAT" \
             OPENMP="$OPENMP" \
             REF_AUTOVEC="$ref_mode" || exit 1
     fi
 
     if [ "$ref_mode" = "1" ]; then
-        TARGET="build_bench_autovec_omp${OPENMP}/bench_kernels"
+        TARGET="build_bench_autovec_omp${OPENMP}_${FORMAT_TAG}/bench_kernels"
     else
-        TARGET="build_bench_scalar_omp${OPENMP}/bench_kernels"
+        TARGET="build_bench_scalar_omp${OPENMP}_${FORMAT_TAG}/bench_kernels"
     fi
 
     if [ ! -f "$TARGET" ]; then
@@ -148,17 +158,17 @@ for ref_mode in "${REF_MODES[@]}"; do
         fi
 
         echo "----------------------------------------"
-        echo "  Grid: ${nx}x${ny}x${nz} | threads=$threads | iters=$iters | warmup=$warmup | REF_AUTOVEC=$ref_mode | KERNELS=$KERNELS"
+        echo "  Grid: ${nx}x${ny}x${nz} | threads=$threads | iters=$iters | warmup=$warmup | FORMAT=$MATRIX_FORMAT | REF_AUTOVEC=$ref_mode | KERNELS=$KERNELS"
         echo "----------------------------------------"
 
         if [ "$MODE" = "qemu" ]; then
             OMP_NUM_THREADS="$threads" "$QEMU_BIN" -L "$QEMU_LD_PREFIX" -cpu "$QEMU_CPU" "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
         elif [ "$MODE" = "rave" ]; then
-            # OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" rave "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
-            OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" trace_rave_1_0 "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
+            OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" rave "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
+            # OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" trace_rave_1_0 "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
             mkdir -p results
             if [ -f "bench_kernels_rave.csv" ]; then
-                cp -f "bench_kernels_rave.csv" "results/bench_kernels_rave_${nx}x${ny}x${nz}_omp${OPENMP}_t${threads}_ref${ref_mode}.csv"
+                cp -f "bench_kernels_rave.csv" "results/bench_kernels_rave_${nx}x${ny}x${nz}_${FORMAT_TAG}_omp${OPENMP}_t${threads}_ref${ref_mode}.csv"
             fi
         else
             OMP_NUM_THREADS="$threads" "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
