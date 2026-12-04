@@ -164,8 +164,8 @@ for ref_mode in "${REF_MODES[@]}"; do
         if [ "$MODE" = "qemu" ]; then
             OMP_NUM_THREADS="$threads" "$QEMU_BIN" -L "$QEMU_LD_PREFIX" -cpu "$QEMU_CPU" "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
         elif [ "$MODE" = "rave" ]; then
-            OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" rave "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
-            # OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" trace_rave_1_0 "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
+            # OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" rave "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
+            OMP_NUM_THREADS="$threads" RAVE_MAX_THREADS="$threads" trace_rave_1_0 "./$TARGET" "$nx" "$ny" "$nz" "$threads" "$iters" "$warmup" --kernels "$KERNELS"
             mkdir -p results
             if [ -f "bench_kernels_rave.csv" ]; then
                 cp -f "bench_kernels_rave.csv" "results/bench_kernels_rave_${nx}x${ny}x${nz}_${FORMAT_TAG}_omp${OPENMP}_t${threads}_ref${ref_mode}.csv"

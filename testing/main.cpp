@@ -125,6 +125,115 @@ static bool VerifyVecOptSetup(SparseMatrix &A, CGData &cgdata,
           }
         }
       }
+
+      const size_t nSymgsChunks = opt->symgs.numChunks();
+      if (nSymgsChunks == 0 ||
+          opt->symgs.chunkHeight == 0 ||
+          opt->symgsGroupChunk.size() < 2 ||
+          opt->symgsGroupChunk.front() != 0 ||
+          opt->symgsGroupChunk.back() != nSymgsChunks ||
+          opt->symgs.chunkFirst.size() != nSymgsChunks + 1 ||
+          opt->symgs.chunkFirst.front() != 0 ||
+          opt->symgs.chunkFirst.back() != level->localNumberOfRows ||
+          opt->symgs.chunkData.size() != nSymgsChunks + 1 ||
+          opt->symgs.chunkData.front() != 0 ||
+          opt->symgs.chunkData.back() != opt->symgs.val.size() ||
+          opt->symgs.off.size() != opt->symgs.val.size() ||
+          opt->symgsPerm.size() != nRows ||
+          opt->symgsRowOff.size() != nRows ||
+          opt->symgsInvDiag.size() != nRows) {
+        ok = false;
+        ++mismatches;
+      } else {
+        const size_t nGroups = opt->symgsGroupChunk.size() - 1;
+        std::vector<char> seen(nRows, 0);
+        std::vector<size_t> rowGroup(nRows, 0);
+        size_t maxChunks = 0;
+        bool symgsOk = true;
+
+        for (size_t g = 0; g < nGroups && symgsOk; ++g) {
+          const size_t cBegin = opt->symgsGroupChunk[g];
+          const size_t cEnd = opt->symgsGroupChunk[g + 1];
+          if (cBegin >= cEnd || cEnd > nSymgsChunks) {
+            symgsOk = false;
+            break;
+          }
+          if (cEnd - cBegin > maxChunks) {
+            maxChunks = cEnd - cBegin;
+          }
+          for (size_t c = cBegin; c < cEnd && symgsOk; ++c) {
+            const size_t first = static_cast<size_t>(opt->symgs.chunkFirst[c]);
+            const size_t end = static_cast<size_t>(opt->symgs.chunkFirst[c + 1]);
+            if (end <= first || end > nRows || (end - first) > opt->symgs.chunkHeight) {
+              symgsOk = false;
+              break;
+            }
+            const size_t chunkRows = end - first;
+            const size_t width = opt->symgs.chunkWidth[c];
+            const size_t base = opt->symgs.chunkData[c];
+            if (base + width * chunkRows > opt->symgs.val.size()) {
+              symgsOk = false;
+              break;
+            }
+            for (size_t lane = 0; lane < chunkRows; ++lane) {
+              const size_t p = first + lane;
+              const local_int_t origRow = opt->symgsPerm[p];
+              if (origRow < 0 || origRow >= level->localNumberOfRows ||
+                  seen[static_cast<size_t>(origRow)]) {
+                symgsOk = false;
+                break;
+              }
+              seen[static_cast<size_t>(origRow)] = 1;
+              rowGroup[static_cast<size_t>(origRow)] = g;
+
+              const uint32_t expectedRowOff =
+                  static_cast<uint32_t>(origRow) * static_cast<uint32_t>(sizeof(double));
+              const double expectedInvDiag = 1.0 / *(level->matrixDiagonal[origRow]);
+              if (opt->symgsRowOff[p] != expectedRowOff ||
+                  std::abs(opt->symgsInvDiag[p] - expectedInvDiag) >
+                      1e-15 * std::abs(expectedInvDiag)) {
+                symgsOk = false;
+                break;
+              }
+              for (size_t k = 0; k < width; ++k) {
+                const size_t slot = base + k * chunkRows + lane;
+                if (opt->symgs.val[slot] != 0.0 && opt->symgs.off[slot] == expectedRowOff) {
+                  symgsOk = false;
+                  break;
+                }
+              }
+              if (!symgsOk) {
+                break;
+              }
+            }
+          }
+        }
+
+        if (symgsOk && maxChunks != opt->symgsMaxChunksInGroup) {
+          symgsOk = false;
+        }
+        for (size_t r = 0; r < nRows && symgsOk; ++r) {
+          if (!seen[r]) {
+            symgsOk = false;
+            break;
+          }
+          const int nnzRow = static_cast<int>(level->nonzerosInRow[r]);
+          const local_int_t *const cols = level->mtxIndL[r];
+          for (int k = 0; k < nnzRow; ++k) {
+            if (cols[k] >= 0 && static_cast<size_t>(cols[k]) < r) {
+              if (rowGroup[static_cast<size_t>(cols[k])] >= rowGroup[r]) {
+                symgsOk = false;
+                break;
+              }
+            }
+          }
+        }
+
+        if (!symgsOk) {
+          ok = false;
+          ++mismatches;
+        }
+      }
     }
 #endif
   }
@@ -159,6 +268,25 @@ static int VerifyReplaceDiagonalPair(const char *spmv_label, const char *symgs_l
   const std::vector<double> symgs_vec_vals = snapshot(out_vec);
   failures += !compare(symgs_label, symgs_ref_vals, symgs_vec_vals,
                        symgs_ref_status, symgs_vec_status);
+
+#if defined(HPCG_FORMAT_SELLC)
+  if (A.optimizationData != 0) {
+    const VecOpt *opt = static_cast<const VecOpt *>(A.optimizationData);
+    const size_t nRows = static_cast<size_t>(A.localNumberOfRows);
+    if (opt->symgsPerm.size() == nRows && opt->symgsInvDiag.size() == nRows) {
+      for (size_t p = 0; p < nRows; ++p) {
+        const local_int_t r = opt->symgsPerm[p];
+        const double expectedInvDiag = 1.0 / *(A.matrixDiagonal[r]);
+        if (std::abs(opt->symgsInvDiag[p] - expectedInvDiag) >
+            1e-15 * std::abs(expectedInvDiag)) {
+          std::cout << "FAIL " << symgs_label << " invDiag refresh mismatch at row=" << r << '\n';
+          ++failures;
+          break;
+        }
+      }
+    }
+  }
+#endif
 
   return failures;
 }
