@@ -3,11 +3,12 @@
 # Examples:
 #   ./run_hpcg.sh                                          # RAVE, NO_OMP (CLANG_NO_OMP), bin/hpcg.dat (32^3)
 #   OPENMP=1 ./run_hpcg.sh                                 # RAVE, OMP (CLANG_OMP)
-#   MODE=banana OPENMP=1 DEBUG=0 THREADS="1 8" HPCG_DAT=hpcg64.dat ./run_hpcg.sh
-MODE="${MODE:-rave}"              # "qemu", "rave", "banana"
-OPENMP="${OPENMP:-0}"             # "0" (NO_OMP) or "1" (OpenMP)
-DEBUG="${DEBUG:-1}"               # "1" (-DHPCG_DEBUG) or "0" (release/timing build)
-HPCG_DAT="${HPCG_DAT:-hpcg.dat}"  # filename inside bin/, e.g. hpcg.dat, hpcg32.dat, hpcg64.dat
+#   MODE=banana OPENMP=1 DEBUG=0 MATRIX_FORMAT=SELLC THREADS="1 8" HPCG_DAT=hpcg64.dat ./run_hpcg.sh
+MODE="${MODE:-rave}"                  # "qemu", "rave", "banana"
+OPENMP="${OPENMP:-0}"                 # "0" (NO_OMP) or "1" (OpenMP)
+DEBUG="${DEBUG:-1}"                   # "1" (-DHPCG_DEBUG) or "0" (release/timing build)
+MATRIX_FORMAT="${MATRIX_FORMAT:-SELLC}" # "SELLC" or "CSR"
+HPCG_DAT="${HPCG_DAT:-hpcg.dat}"      # filename inside bin/, e.g. hpcg.dat, hpcg32.dat, hpcg64.dat
 
 # Define the absolute path to the main HPCG directory
 HPCG_ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -27,6 +28,11 @@ fi
 
 if [ "$DEBUG" != "0" ] && [ "$DEBUG" != "1" ]; then
     echo "ERROR: Unknown DEBUG='$DEBUG'. Expected '0' or '1'."
+    exit 1
+fi
+
+if [ "$MATRIX_FORMAT" != "SELLC" ] && [ "$MATRIX_FORMAT" != "CSR" ]; then
+    echo "ERROR: Unknown MATRIX_FORMAT='$MATRIX_FORMAT'. Expected 'SELLC' or 'CSR'."
     exit 1
 fi
 
@@ -65,7 +71,7 @@ MAX_THREADS=8 # Used for GOMP_CPU_AFFINITY
 
 echo "========================================="
 echo "  Starting HPCG Build and Test Script"
-echo "  Mode: $MODE | OPENMP: $OPENMP | DEBUG: $DEBUG | BUILD_CONFIG: $BUILD_CONFIG | Input: $HPCG_DAT"
+echo "  Mode: $MODE | OPENMP: $OPENMP | DEBUG: $DEBUG | FORMAT: $MATRIX_FORMAT | BUILD_CONFIG: $BUILD_CONFIG | Input: $HPCG_DAT"
 echo "  Root Directory: $HPCG_ROOT"
 echo "========================================="
 
@@ -93,7 +99,7 @@ echo "--- 2. Building Project (make -j) ---"
 # Using the number of available cores for parallel compilation
 # You can set a fixed number like 'make -j8' if preferred
 # In rave mode, build with SDV tracing regions enabled (needs sdv_trace module)
-MAKE_ARGS="DEBUG=$DEBUG"
+MAKE_ARGS="DEBUG=$DEBUG MATRIX_FORMAT=$MATRIX_FORMAT"
 if [ "$MODE" = "rave" ]; then
     MAKE_ARGS="$MAKE_ARGS RAVE_EMULATION=1"
 fi
@@ -126,9 +132,9 @@ for threads in "${THREADS_TO_TEST[@]}"; do
     fi
 
     echo "----------------------------------------"
-    echo "  Running xhpcg | BUILD_CONFIG=$BUILD_CONFIG | threads=$threads"
+    echo "  Running xhpcg | BUILD_CONFIG=$BUILD_CONFIG | FORMAT=$MATRIX_FORMAT | threads=$threads"
 
-    LOG_FILE="hpcg_run_omp${OPENMP}_${threads}_threads.log"
+    LOG_FILE="hpcg_run_${MATRIX_FORMAT}_omp${OPENMP}_${threads}_threads.log"
 
     # Run the benchmark
     if [ "$MODE" = "qemu" ]; then

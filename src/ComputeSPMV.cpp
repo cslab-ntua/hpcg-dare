@@ -19,18 +19,71 @@
  */
 
 #include "ComputeSPMV.hpp"
-// #include "ComputeSPMV_ref.hpp"
+#include "VecOpt.hpp"
+#if defined(HPCG_FORMAT_SELLC)
+#include "ComputeSPMV_ref.hpp"
+#include <algorithm>
+#endif
 #ifndef HPCG_NO_MPI
 #include "ExchangeHalo.hpp"
 #endif
-#include <stdio.h>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <riscv_vector.h>
 #ifndef HPCG_NO_OPENMP
 #include <omp.h>
 #endif
-#include <assert.h>
-#include <iostream>
+
+#if defined(HPCG_FORMAT_SELLC)
+
+#ifndef HPCG_NO_OPENMP
+static inline size_t BalancedSlotTarget(size_t totalSlots, size_t tid, size_t nthreads) {
+  return (totalSlots / nthreads) * tid + ((totalSlots % nthreads) * tid) / nthreads;
+}
+
+static inline size_t FindChunkBoundary(const size_t * chunkData, size_t nChunks, size_t targetSlot) {
+  return static_cast<size_t>(std::lower_bound(chunkData, chunkData + nChunks, targetSlot) - chunkData);
+}
+#endif
+
+/**
+ * Execute SELL-C SpMV across chunk range [cStart, cEnd). Each chunk processes
+ * chunkRows <= VLMAX rows in parallel with one vsetvl, zero horizontal
+ * reductions, and a unit-stride store to y.
+ */
+static void SpmvSellChunks(const SellMatrix & spmv, const double * xv, double * yv,
+                           size_t cStart, size_t cEnd) {
+  const local_int_t * const chunkFirst = spmv.chunkFirst.data();
+  const size_t * const chunkWidth = spmv.chunkWidth.data();
+  const size_t * const chunkData = spmv.chunkData.data();
+  const double * const vals = spmv.val.data();
+  const uint32_t * const offs = spmv.off.data();
+
+  for (size_t c = cStart; c < cEnd; ++c) {
+    const local_int_t rowStart = chunkFirst[c];
+    const size_t chunkRows = static_cast<size_t>(chunkFirst[c + 1] - rowStart);
+    const size_t width = chunkWidth[c];
+    const size_t base = chunkData[c];
+
+    const size_t vl = __riscv_vsetvl_e64m1(chunkRows);
+    assert(vl == chunkRows);
+    vfloat64m1_t vacc = __riscv_vfmv_v_f_f64m1(0.0, vl);
+
+    const double * vp = vals + base;
+    const uint32_t * op = offs + base;
+    for (size_t k = 0; k < width; ++k, vp += chunkRows, op += chunkRows) {
+      vfloat64m1_t va = __riscv_vle64_v_f64m1(vp, vl);
+      vuint32mf2_t voff = __riscv_vle32_v_u32mf2(op, vl);
+      vfloat64m1_t vx = __riscv_vluxei32_v_f64m1(xv, voff, vl);
+      vacc = __riscv_vfmacc_vv_f64m1(vacc, va, vx, vl);
+    }
+
+    __riscv_vse64_v_f64m1(yv + rowStart, vacc, vl);
+  }
+}
+
+#endif // HPCG_FORMAT_SELLC
 
 /*!
   Routine to compute sparse matrix vector product y = Ax where:
@@ -50,13 +103,64 @@
 */
 int ComputeSPMV( const SparseMatrix & A, Vector & x, Vector & y) {
 
-  // This line and the next two lines should be removed and your version of ComputeSPMV should be used.
-  // A.isSpmvOptimized = false;
-  // return ComputeSPMV_ref(A, x, y);
-
-  A.isSpmvOptimized = true;
   assert(x.localLength >= A.localNumberOfColumns);
   assert(y.localLength >= A.localNumberOfRows);
+
+#if defined(HPCG_FORMAT_SELLC)
+  if (A.localNumberOfRows <= 0) {
+    A.isSpmvOptimized = true;
+    return 0;
+  }
+
+  const VecOpt * const opt = static_cast<const VecOpt *>(A.optimizationData);
+  const bool useSell =
+      (opt != 0 && !opt->spmv.empty() &&
+       opt->spmv.chunkFirst.size() == opt->spmv.numChunks() + 1 &&
+       opt->spmv.chunkData.size() == opt->spmv.numChunks() + 1);
+
+  if (!useSell) {
+    A.isSpmvOptimized = false;
+    return ComputeSPMV_ref(A, x, y);
+  }
+
+  A.isSpmvOptimized = true;
+  #ifndef HPCG_NO_MPI
+    ExchangeHalo(A, x);
+  #endif
+
+  const double * const xv = x.values;
+  double * const yv = y.values;
+  const size_t nChunks = opt->spmv.numChunks();
+
+  #ifdef HPCG_NO_OPENMP
+    SpmvSellChunks(opt->spmv, xv, yv, 0, nChunks);
+  #else
+    if (omp_in_parallel() || omp_get_max_threads() <= 1 || nChunks <= 1) {
+      SpmvSellChunks(opt->spmv, xv, yv, 0, nChunks);
+    } else {
+      #pragma omp parallel
+      {
+        const size_t tid = static_cast<size_t>(omp_get_thread_num());
+        const size_t nthreads = static_cast<size_t>(omp_get_num_threads());
+        const size_t totalSlots = opt->spmv.chunkData[nChunks];
+        const size_t cStart = (tid == 0)
+            ? 0
+            : FindChunkBoundary(opt->spmv.chunkData.data(), nChunks, BalancedSlotTarget(totalSlots, tid, nthreads));
+        const size_t cEnd = (tid + 1 == nthreads)
+            ? nChunks
+            : FindChunkBoundary(opt->spmv.chunkData.data(), nChunks, BalancedSlotTarget(totalSlots, tid + 1, nthreads));
+        if (cStart < cEnd) {
+          SpmvSellChunks(opt->spmv, xv, yv, cStart, cEnd);
+        }
+      }
+    }
+  #endif
+
+  return 0;
+
+#else // HPCG_FORMAT_CSR
+
+  A.isSpmvOptimized = true;
 
   #ifndef HPCG_NO_MPI
     ExchangeHalo(A, x);
@@ -106,4 +210,5 @@ int ComputeSPMV( const SparseMatrix & A, Vector & x, Vector & y) {
   }
 
   return 0;
+#endif
 }

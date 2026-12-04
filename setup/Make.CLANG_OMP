@@ -110,11 +110,19 @@ HPCG_LIBS     =
 #
 #HPCG_OPTS     = -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_NO_OPENMP -DHPCG_NO_MPI -DHPCG_DEBUG
 DEBUG         ?= 1
+MATRIX_FORMAT ?= SELLC
 HPCG_OPTS      = -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_NO_MPI
 ifeq ($(DEBUG),1)
 HPCG_OPTS     += -DHPCG_DEBUG
 else ifneq ($(DEBUG),0)
 $(error DEBUG must be 0 or 1)
+endif
+ifeq ($(MATRIX_FORMAT),SELLC)
+HPCG_OPTS     += -DHPCG_FORMAT_SELLC
+else ifeq ($(MATRIX_FORMAT),CSR)
+HPCG_OPTS     += -DHPCG_FORMAT_CSR
+else
+$(error MATRIX_FORMAT must be SELLC or CSR)
 endif
 #
 # ----------------------------------------------------------------------

@@ -6,8 +6,43 @@
 #include <vector>
 #include "Geometry.hpp"
 
+#if !defined(HPCG_FORMAT_CSR) && !defined(HPCG_FORMAT_SELLC)
+#define HPCG_FORMAT_SELLC
+#endif
+
+#if (defined(HPCG_FORMAT_CSR) + defined(HPCG_FORMAT_SELLC)) != 1
+#error "Define exactly one of HPCG_FORMAT_CSR or HPCG_FORMAT_SELLC"
+#endif
+
 struct SparseMatrix_STRUCT;
 typedef struct SparseMatrix_STRUCT SparseMatrix;
+
+static const size_t kVecOptNoDiag = static_cast<size_t>(-1);
+
+inline const char * VecOptFormatName() {
+#if defined(HPCG_FORMAT_SELLC)
+  return "SELLC";
+#else
+  return "CSR";
+#endif
+}
+
+/*!
+  Column-major SELL-C slice storage with dynamic runtime chunk height C = VLMAX(e64m1).
+  Each chunk c covers rows [chunkFirst[c], chunkFirst[c + 1]) with chunkWidth[c] column slots.
+ */
+struct SellMatrix {
+  size_t chunkHeight;                  //!< Runtime SELL-C slice height C (= VLMAX(e64m1)).
+  std::vector<local_int_t> chunkFirst; //!< Row boundaries [chunkFirst[c], chunkFirst[c + 1]) (size nChunks + 1).
+  std::vector<size_t> chunkWidth;      //!< Max nonzeros per row in chunk c (size nChunks).
+  std::vector<size_t> chunkData;       //!< Prefix sum of entry offsets in val/off (size nChunks + 1; sentinel = val.size()).
+  std::vector<double> val;             //!< Column-major zero-padded nonzero values.
+  std::vector<uint32_t> off;           //!< Precomputed byte offsets col * sizeof(double) (padded with last valid offset).
+
+  SellMatrix() : chunkHeight(0) {}
+  size_t numChunks() const { return chunkWidth.size(); }
+  bool empty() const { return val.empty(); }
+};
 
 /*!
   Per-level RVV optimization state owned exclusively by SparseMatrix::optimizationData.
@@ -15,6 +50,10 @@ typedef struct SparseMatrix_STRUCT SparseMatrix;
  */
 struct VecOpt {
   std::vector<uint32_t> f2cOff; //!< Precomputed byte offsets f2cOperator[i] * sizeof(double).
+#if defined(HPCG_FORMAT_SELLC)
+  SellMatrix spmv;              //!< Natural-order SELL-C SpMV matrix.
+  std::vector<size_t> spmvDiag; //!< Slot index inside spmv.val for each row's diagonal entry.
+#endif
   size_t allocBytes;            //!< Total bytes retained for this level's VecOpt state.
 
   VecOpt() : allocBytes(0) {}

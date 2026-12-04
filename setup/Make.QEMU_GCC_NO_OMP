@@ -38,11 +38,19 @@ HPCG_LIBS     = -L/usr/riscv64-linux-gnu/lib
 # -DHPCG_CONTIGUOUS_ARRAYS Define to have sparse matrix arrays long and contiguous
 # -DHPCG_DEBUG             Define to enable debugging output
 DEBUG         ?= 1
+MATRIX_FORMAT ?= SELLC
 HPCG_OPTS      = -DHPCG_CONTIGUOUS_ARRAYS -DHPCG_NO_OPENMP -DHPCG_NO_MPI
 ifeq ($(DEBUG),1)
 HPCG_OPTS     += -DHPCG_DEBUG
 else ifneq ($(DEBUG),0)
 $(error DEBUG must be 0 or 1)
+endif
+ifeq ($(MATRIX_FORMAT),SELLC)
+HPCG_OPTS     += -DHPCG_FORMAT_SELLC
+else ifeq ($(MATRIX_FORMAT),CSR)
+HPCG_OPTS     += -DHPCG_FORMAT_CSR
+else
+$(error MATRIX_FORMAT must be SELLC or CSR)
 endif
 HPCG_DEFS     = $(HPCG_OPTS) $(HPCG_INCLUDES)
 
