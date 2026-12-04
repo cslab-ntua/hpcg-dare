@@ -19,13 +19,81 @@
  */
 
 #include "ComputeSYMGS.hpp"
-// #include "ComputeSYMGS_ref.hpp"
+#include "VecOpt.hpp"
+#if defined(HPCG_FORMAT_SELLC)
+#include "ComputeSYMGS_ref.hpp"
+#ifndef HPCG_NO_OPENMP
+#include <omp.h>
+#endif
+#endif
 #ifndef HPCG_NO_MPI
 #include "ExchangeHalo.hpp"
 #endif
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <riscv_vector.h>
+
+#if defined(HPCG_FORMAT_SELLC)
+
+/**
+ * Relax level-scheduled, diagonal-excluded SELL-C chunks in [cStart, cEnd).
+ * Each chunk processes chunkRows <= VLMAX independent rows simultaneously:
+ *   x[origRow] = (r[origRow] - sum_{j != origRow} A_{origRow, j} * x[j]) * invDiag[p]
+ * with zero horizontal reductions, zero vzext.vf2, zero vsll.vi, and zero division.
+ */
+static void RelaxSymgsChunks(const VecOpt & opt, const double * rv, double * xv,
+                             size_t cStart, size_t cEnd) {
+  const SellMatrix & symgs = opt.symgs;
+  const local_int_t * const chunkFirst = symgs.chunkFirst.data();
+  const size_t * const chunkWidth = symgs.chunkWidth.data();
+  const size_t * const chunkData = symgs.chunkData.data();
+  const double * const vals = symgs.val.data();
+  const uint32_t * const offs = symgs.off.data();
+  const uint32_t * const rowOff = opt.symgsRowOff.data();
+  const double * const invDiag = opt.symgsInvDiag.data();
+
+  for (size_t c = cStart; c < cEnd; ++c) {
+    const size_t pStart = static_cast<size_t>(chunkFirst[c]);
+    const size_t chunkRows = static_cast<size_t>(chunkFirst[c + 1]) - pStart;
+    const size_t width = chunkWidth[c];
+    const size_t base = chunkData[c];
+
+    const size_t vl = __riscv_vsetvl_e64m1(chunkRows);
+    assert(vl == chunkRows);
+
+    vuint32mf2_t vrow = __riscv_vle32_v_u32mf2(rowOff + pStart, vl);
+    vfloat64m1_t vsum = __riscv_vluxei32_v_f64m1(rv, vrow, vl);
+
+    const double * vp = vals + base;
+    const uint32_t * op = offs + base;
+    for (size_t k = 0; k < width; ++k, vp += chunkRows, op += chunkRows) {
+      vfloat64m1_t va = __riscv_vle64_v_f64m1(vp, vl);
+      vuint32mf2_t voff = __riscv_vle32_v_u32mf2(op, vl);
+      vfloat64m1_t vx = __riscv_vluxei32_v_f64m1(xv, voff, vl);
+      vsum = __riscv_vfnmsac_vv_f64m1(vsum, va, vx, vl);
+    }
+
+    vfloat64m1_t vinv = __riscv_vle64_v_f64m1(invDiag + pStart, vl);
+    vsum = __riscv_vfmul_vv_f64m1(vsum, vinv, vl);
+    __riscv_vsuxei32_v_f64m1(xv, vrow, vsum, vl);
+  }
+}
+
+static void SymgsSellSerial(const VecOpt & opt, const double * rv, double * xv) {
+  const size_t nChunks = opt.symgs.numChunks();
+  // Forward sweep: chunks are already stored in ascending level-group order.
+  RelaxSymgsChunks(opt, rv, xv, 0, nChunks);
+
+  // Backward sweep: traverse level groups in reverse order.
+  const size_t nGroups = opt.symgsGroupChunk.size() - 1;
+  const size_t * const groupChunk = opt.symgsGroupChunk.data();
+  for (size_t g = nGroups; g-- > 0; ) {
+    RelaxSymgsChunks(opt, rv, xv, groupChunk[g], groupChunk[g + 1]);
+  }
+}
+
+#endif // HPCG_FORMAT_SELLC
 
 /*!
   Routine to compute one step of symmetric Gauss-Seidel:
@@ -55,10 +123,86 @@
 */
 int ComputeSYMGS( const SparseMatrix & A, const Vector & r, Vector & x) {
 
-  // This line and the next two lines should be removed and your version of ComputeSYMGS should be used.
-  // return ComputeSYMGS_ref(A, r, x);
-
   assert(x.localLength==A.localNumberOfColumns); // Make sure x contain space for halo values
+  assert(r.localLength>=A.localNumberOfRows);
+
+#if defined(HPCG_FORMAT_SELLC)
+  if (A.localNumberOfRows <= 0) {
+    return 0;
+  }
+
+  const VecOpt * const opt = static_cast<const VecOpt *>(A.optimizationData);
+  const size_t nRows = static_cast<size_t>(A.localNumberOfRows);
+  const bool useSell =
+      (opt != 0 &&
+       opt->symgs.numChunks() > 0 &&
+       opt->symgsGroupChunk.size() >= 2 &&
+       opt->symgs.chunkFirst.size() == opt->symgs.numChunks() + 1 &&
+       opt->symgs.chunkData.size() == opt->symgs.numChunks() + 1 &&
+       opt->symgsRowOff.size() == nRows &&
+       opt->symgsInvDiag.size() == nRows);
+
+  if (!useSell) {
+    return ComputeSYMGS_ref(A, r, x);
+  }
+
+  #ifndef HPCG_NO_MPI
+    ExchangeHalo(A, x);
+  #endif
+
+  const double * const rv = r.values;
+  double * const xv = x.values;
+
+  #ifdef HPCG_NO_OPENMP
+    SymgsSellSerial(*opt, rv, xv);
+  #else
+    const size_t nChunks = opt->symgs.numChunks();
+    const size_t nGroups = opt->symgsGroupChunk.size() - 1;
+    const size_t maxThreads = static_cast<size_t>(omp_get_max_threads());
+
+    if (omp_in_parallel() || maxThreads <= 1 ||
+        opt->symgsMaxChunksInGroup <= 1 ||
+        nChunks < nGroups * maxThreads) {
+      SymgsSellSerial(*opt, rv, xv);
+    } else {
+      const size_t * const groupChunk = opt->symgsGroupChunk.data();
+      #pragma omp parallel
+      {
+        const size_t tid = static_cast<size_t>(omp_get_thread_num());
+        const size_t nthreads = static_cast<size_t>(omp_get_num_threads());
+
+        // Forward sweep across dependency level groups 0 .. nGroups - 1.
+        for (size_t g = 0; g < nGroups; ++g) {
+          const size_t gStart = groupChunk[g];
+          const size_t gCount = groupChunk[g + 1] - gStart;
+          const size_t cStart = gStart + (gCount * tid) / nthreads;
+          const size_t cEnd = gStart + (gCount * (tid + 1)) / nthreads;
+          if (cStart < cEnd) {
+            RelaxSymgsChunks(*opt, rv, xv, cStart, cEnd);
+          }
+          #pragma omp barrier
+        }
+
+        // Backward sweep across dependency level groups nGroups - 1 .. 0.
+        for (size_t g = nGroups; g-- > 0; ) {
+          const size_t gStart = groupChunk[g];
+          const size_t gCount = groupChunk[g + 1] - gStart;
+          const size_t cStart = gStart + (gCount * tid) / nthreads;
+          const size_t cEnd = gStart + (gCount * (tid + 1)) / nthreads;
+          if (cStart < cEnd) {
+            RelaxSymgsChunks(*opt, rv, xv, cStart, cEnd);
+          }
+          if (g > 0) {
+            #pragma omp barrier
+          }
+        }
+      }
+    }
+  #endif
+
+  return 0;
+
+#else // HPCG_FORMAT_CSR
 
   #ifndef HPCG_NO_MPI
     ExchangeHalo(A, x);
@@ -126,5 +270,5 @@ int ComputeSYMGS( const SparseMatrix & A, const Vector & r, Vector & x) {
   }
 
   return 0;
-
+#endif
 }

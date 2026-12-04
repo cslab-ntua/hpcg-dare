@@ -49,14 +49,24 @@ struct SellMatrix {
   (MGData::optimizationData remains untouched so ownership never aliases.)
  */
 struct VecOpt {
-  std::vector<uint32_t> f2cOff; //!< Precomputed byte offsets f2cOperator[i] * sizeof(double).
+  std::vector<uint32_t> f2cOff;        //!< Precomputed byte offsets f2cOperator[i] * sizeof(double).
 #if defined(HPCG_FORMAT_SELLC)
-  SellMatrix spmv;              //!< Natural-order SELL-C SpMV matrix.
-  std::vector<size_t> spmvDiag; //!< Slot index inside spmv.val for each row's diagonal entry.
+  SellMatrix spmv;                     //!< Natural-order SELL-C SpMV matrix.
+  std::vector<size_t> spmvDiag;        //!< Slot index inside spmv.val for each row's diagonal entry.
+  SellMatrix symgs;                    //!< Level-scheduled, diagonal-excluded SELL-C SYMGS matrix.
+  std::vector<size_t> symgsGroupChunk; //!< Chunk boundaries [symgsGroupChunk[g], symgsGroupChunk[g + 1]) per level group.
+  std::vector<local_int_t> symgsPerm;  //!< Original row index for each permuted position p in [0, nrow).
+  std::vector<uint32_t> symgsRowOff;   //!< Precomputed byte offsets symgsPerm[p] * sizeof(double) for r gather / x scatter.
+  std::vector<double> symgsInvDiag;    //!< Precomputed 1.0 / diag[symgsPerm[p]] in permuted order.
+  size_t symgsMaxChunksInGroup;        //!< Maximum number of SELL-C chunks in any single level group.
 #endif
-  size_t allocBytes;            //!< Total bytes retained for this level's VecOpt state.
+  size_t allocBytes;                   //!< Total bytes retained for this level's VecOpt state.
 
+#if defined(HPCG_FORMAT_SELLC)
+  VecOpt() : symgsMaxChunksInGroup(0), allocBytes(0) {}
+#else
   VecOpt() : allocBytes(0) {}
+#endif
 };
 
 //! Allocate and populate per-level VecOpt state across the MG hierarchy rooted at A.
